@@ -24,13 +24,20 @@ py -3.13 -m venv .venv
 | 파일 | 내용 |
 |---|---|
 | `.env` | `WORKBENCH_PG_DSN`, `PGPASSWORD`(`.env.example` 복사). 다른 앱과 DB 를 같이 쓰면 전용 스키마: DSN 끝에 `?options=-csearch_path%3Dworkbench` |
-| `config/scope.json` | 승인된 범위: `engagement_id`, `approved_by`, `valid_until`, `targets`(`path`/`host`/`url`, 필요 시 `platform`). 만료되면 모든 실행이 거부된다 |
+| `config/scope.json` | 승인된 범위: `engagement_id`, `approved_by`, `valid_until`, `targets`(`path`/`host`/`url`/`cidr`, 필요 시 `platform`). host 값 `*.example.com` 은 서브도메인만(도메인 자체 제외), `cidr`(예: `10.0.0.0/24`)는 대역 안 IP 만. 만료되면 모든 실행이 거부된다 |
 | `config/settings.json` | Ollama 주소·모델·한도, 증적·보고서·체크리스트·템플릿 경로, 도구 호출 한도. 루프백이 아닌 모델 주소는 `external_api.enabled=false` 면 거부. `WORKBENCH_LLM_PROVIDER=claude_cli`(임시 테스트 전용) 설정 시 설치된 `claude` CLI(구독 로그인, API 과금 아님)를 대신 호출 — 도구 접근은 막고 실제 도구 실행은 그대로 Python 정책 계층만 거친다 |
 | `config/mcp_servers.json` | MCP 서버와 허용 도구(`read_only`, `scope_args`, `args_schema`). 이 PC 의 경로는 `mcp_servers.local.json` 에 같은 서버 이름으로 적는다 |
-| `config/workbench.json` (선택) | 제외 대상 `exclude`, 예산 `budget`, `lease_s`, `min_call_interval_ms`, `nmap_path`, `testssl_path`, `upstream_proxy`(진단 프록시의 업스트림 프록시 — 명시할 때만 사용, OS 의 `HTTP(S)_PROXY` 환경 변수는 진단 트래픽에 쓰지 않음)(`workbench.example.json` 참고) |
+| `config/workbench.json` (선택) | 제외 대상 `exclude`, 예산 `budget`, `lease_s`, `min_call_interval_ms`, `nmap_path`, `testssl_path`, `upstream_proxy`(진단 프록시의 업스트림 프록시 — 명시할 때만 사용, OS 의 `HTTP(S)_PROXY` 환경 변수는 진단 트래픽에 쓰지 않음), `multi_step_tasks`(탐색 작업 안 후속 단계, 기본 켜짐), 외부 도구 `sqlmap_path`/`nuclei_path`/`ffuf_path`/`interactsh_path`/`wordlists_dir`/`interactsh_server`(자체 호스팅만 — 설치돼 있을 때만 등록)(`workbench.example.json` 참고) |
+| `config/auth_sessions.json` (선택) | `http.request` 가 쓸 인증 세션(static/form/json). 비밀값은 넣지 않고 그 값이 든 **환경 변수 이름**만 적는다(`auth_sessions.example.json` 참고) |
 | `config/notify.json` (선택) | finding 이 CONFIRMED 될 때 알릴 웹훅 채널 목록(`notify.example.json` 참고) |
 | `config/llm_profiles.json` (선택) | 이름 있는 LLM 프로파일 목록(`llm_profiles.example.json` 참고). settings.json 기본 블록 위에 바꿀 값만 덮어쓴다 |
 | `config/intercept_rules.json` (선택) | 도구 이름·인자 정규식에 매치되면 자율 모드와 무관하게 사람 승인을 강제(ask 전용). 이 PC 전용 `intercept_rules.local.json` 과 합쳐진다 |
+
+**고객 데이터 보관(UPGRADE_PLAN.md P)**: 증거 파일(`data/evidence/`)과 PostgreSQL 의 진단 기록(도구 인자, LLM 호출 원문,
+발견 사항, 감사 로그)은 **평문**으로 저장되고, 증거·감사·판정 이력 테이블은 DB 트리거로 추가 전용이라 **앱 안에 파기 기능이
+없다**(설계상 결정). 고객 데이터를 다루는 PC 는 `data/` 폴더와 PostgreSQL 데이터 폴더가 있는 드라이브에 **디스크 암호화
+(Windows BitLocker 등)를 켜 둘 것**. 계약상 파기 의무가 있으면 해당 진단의 증거 폴더(`data/evidence/<run_id>/`)와 DB 기록을
+운영자가 직접 정리해야 한다.
 
 ```powershell
 $wb = ".venv\Scripts\python", "-m", "diagnostic_workbench"

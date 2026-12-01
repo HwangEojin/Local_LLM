@@ -1555,3 +1555,22 @@ IP 리터럴만, 호스트 이름 거부).
 | ffuf | `go install github.com/ffuf/ffuf/v2@latest` | `ffuf_path` |
 | 단어 목록 | SecLists 일부(예: Discovery/Web-Content/common.txt) → `data/wordlists/` | `wordlists_dir` |
 | interactsh-client + **자체 interactsh 서버** | `go install github.com/projectdiscovery/interactsh/cmd/interactsh-client@latest`, 서버는 별도 호스팅 | `interactsh_path`, `interactsh_server` |
+
+---
+
+## P. 고객 데이터 수명주기 — 저장 암호화·보관기한·파기 (2026-12-01, 평가 6순위 — 전부 하지 않음으로 확정)
+
+**확인한 현재 상태**: 증거 파일(`data/evidence/<run_id>/`)과 DB 의 고객 관련 텍스트(`evidence.args`, `tool_invocations.args`,
+`model_calls.request_text/response_text`, findings, fact 발췌, `audit_events.details`)가 평문. `evidence`·`audit_events`·
+`verdict_history`·`finding_review_history`·`finding_revisions`·`finding_llm_votes` 는 `forbid_change` 트리거로 추가 전용 —
+앱 안에서 지울 방법이 없다. 증거 파일은 `evidence.py` 외에 다운로드 API·보고서 이미지 삽입·체크리스트 보고서가 원본을 직접 읽는다.
+
+| ID | 질문 | 결정(2026-12-01) |
+|---|---|---|
+| PD1 | 저장 암호화 범위 | **암호화 안 함** — 디스크 암호화(BitLocker 등) 권고만 문서화(README §2 "고객 데이터 보관") |
+| PD2 | 파기 방식 | **파기 기능 없음** — 추가 전용 설계 유지. 계약상 파기는 운영자가 앱 밖에서 직접 |
+| PD3 | 보관기한 | **기한 없음** |
+| PD4 | 기존 평문 증거 처리 | PD1 이 '안 함'이라 해당 없음 |
+
+함께 한 일: README §2 설정 표가 K(`auth_sessions.json`)·J(`multi_step_tasks`)·N(`cidr`, `*.도메인`)·O(외부 도구 경로)를
+반영하지 못하고 있어 같이 갱신. 코드 변경 없음.
