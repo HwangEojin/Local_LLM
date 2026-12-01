@@ -32,11 +32,18 @@ WORKBENCH = {
                                                  # DNS 조회/HTTP HEAD 를 자동으로 건다(enrich.py)
         # J(UPGRADE_PLAN.md): 탐색 작업 1건 안에서 Worker LLM 이 후속 단계를 이어가는 루프. 기본 켜짐(JD2).
         "multi_step_tasks": {"type": "boolean"},
+        # O(UPGRADE_PLAN.md): 외부 진단 도구 경로(없으면 PATH·data/tools 에서 찾고, 그래도 없으면 등록하지 않음)
+        "sqlmap_path": {"type": "string", "minLength": 1}, "nuclei_path": {"type": "string", "minLength": 1},
+        "ffuf_path": {"type": "string", "minLength": 1}, "interactsh_path": {"type": "string", "minLength": 1},
+        "wordlists_dir": {"type": "string", "minLength": 1},
+        # 자체 호스팅 interactsh 서버만(공개 서버는 콜백이 제3자를 거치므로 등록하지 않음)
+        "interactsh_server": {"type": "string", "pattern": "^https?://[^\\s/]+/?$"},
         # H6: 진단 프록시의 업스트림 프록시. 없으면 직접 연결(OS 의 HTTP(S)_PROXY 환경 변수는 따르지 않는다).
         "upstream_proxy": {"type": "string", "pattern": "^https?://[^\\s/]+(:\\d+)?/?$"},
         "budget": BUDGET,
     },
 }
+_EXT_TOOL_KEYS = ("sqlmap_path", "nuclei_path", "ffuf_path", "interactsh_path", "wordlists_dir", "interactsh_server")
 DEFAULT_BUDGET = {"max_tasks": 2000, "max_tool_calls": 500, "timeout_s": 3600, "max_explorations": 3,
                   "max_tool_calls_exploration": 50}
 
@@ -58,6 +65,7 @@ class Config:
     intercept_rules: list = None  # config/intercept_rules.json(선택). None 이면 load() 가 [] 로 채운다
     upstream_proxy: str | None = None  # H6: 진단 프록시의 업스트림 프록시(명시할 때만). 환경 변수는 안 따름
     multi_step_tasks: bool = True  # J: 탐색 작업 안의 후속 단계 루프(JD2 기본 켜짐, 단계 수 상한 없음 — JD1)
+    ext_tools: dict = None  # O: sqlmap_path/nuclei_path/ffuf_path/interactsh_path/wordlists_dir/interactsh_server
 
     @property
     def stop_file(self) -> Path:  # 전체 중지 스위치: 이 파일이 있으면 모든 도구 호출을 거부한다
@@ -97,7 +105,8 @@ def load(home: str | None) -> Config:
                   wb.get("max_attempts", 2), wb.get("approval_ttl_h", 24), budget,
                   wb.get("min_call_interval_ms", 0), wb.get("nmap_path"), wb.get("testssl_path"),
                   wb.get("enrich_enabled", False), audit_config.load_intercept_rules(root),
-                  wb.get("upstream_proxy"), wb.get("multi_step_tasks", True))
+                  wb.get("upstream_proxy"), wb.get("multi_step_tasks", True),
+                  {k: wb[k] for k in _EXT_TOOL_KEYS if k in wb})
 
 
 def validate_budget(budget: dict) -> dict:

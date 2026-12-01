@@ -10,7 +10,9 @@ from diagnostic_workbench import config, policy, runs
 
 # 사용자가 '승인 없이 자동'으로 결정한 비읽기 도구. read_only=False 는 재시도 안전성(POST 를 다시 보내지 않음) 때문에
 # 유지한다. 이 목록 밖의 도구가 규칙 없이 빠지면 여전히 이 테스트가 잡는다(깜빡임 방지라는 원래 목적은 그대로).
-_AUTO_BY_DECISION = {"http.request": "UPGRADE_PLAN.md K-결정 KD1(2026-11-24): 모든 메서드 자동"}
+_AUTO_BY_DECISION = {"http.request": "UPGRADE_PLAN.md K-결정 KD1(2026-11-24): 모든 메서드 자동",
+                     **dict.fromkeys(("sqlmap.scan", "nuclei.scan", "ffuf.fuzz"),
+                                     "UPGRADE_PLAN.md O-결정 OD3(2026-12-01): 외부 진단 도구 자동 실행")}
 
 
 class InterceptRulesCoverNonReadToolsTest(unittest.TestCase):

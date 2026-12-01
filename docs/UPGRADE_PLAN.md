@@ -1520,3 +1520,38 @@ IP 리터럴만, 호스트 이름 거부).
 - 테스트 `test_scope_ranges.py` 10개(설정 검증, 와일드카드·CIDR·IPv6·기존 형태 회귀, check_host/url, 제외 목록이 있을 때 범위 대상
   값 미해석 + 제외 IP 는 여전히 거부, Burp 필터, 프록시, 메뉴 판정). 전체 436 통과(실패 0), `tsc`·`npm run build` 통과.
 - 미확인: 실제 CIDR·와일드카드 대상으로 모델 실행은 하지 않음(이 PC 의 scope.json 은 localhost 하나).
+
+---
+
+## O. 검증된 외부 진단 도구 연동 — sqlmap·nuclei·ffuf·interactsh (2026-12-01, 평가 5순위, OD1~OD4 확정, 래퍼 구현 — 실제 도구 미설치)
+
+**결정(2026-12-01)**: OD1 = 네 도구 모두, OD2 = **지금 설치하지 않고 유용한 도구를 기억해 두었다가 추후 일괄 설치**, OD3 = 자동
+실행(승인 규칙 없음), OD4 = **증거로만**(도구가 '취약'이라고 해도 finding 자동 생성 안 함).
+
+**구현** — `src/diagnostic_workbench/ext_tools.py`, `tools.make_tools` 에서 등록. 마이그레이션 없음.
+- 바이너리가 있을 때만 등록(`workbench.json` 의 `sqlmap_path`/`nuclei_path`/`ffuf_path`/`interactsh_path` → PATH → `data/tools`).
+  명시한 경로가 없으면 PATH 로 대신 찾지 않고 미등록. **이 PC 에는 넷 다 없어 현재 아무 도구도 추가 등록되지 않는다(동작 변화 없음).**
+- 인자는 화이트리스트 스키마만, 명령줄은 고정 리스트로 조립(셸 없음):
+  - `sqlmap.scan` {url, data, cookie, param, level 1~5, risk 1~2, technique} — `--batch --answers=follow=N --output-dir(임시)`,
+    risk 3·`--os-shell`·`--file-write`·`--sql-query` 등은 스키마상 넣을 수 없다.
+  - `nuclei.scan` {url, severity, tags, rate} — `-jsonl -silent -duc`, 자체 OOB 서버가 없으면 `-ni`(공개 interactsh 차단), 리다이렉트 추적(`-fr`) 없음.
+  - `ffuf.fuzz` {url(FUZZ 필수), wordlist(`wordlists_dir` 또는 `data/wordlists/*.txt` 이름 중 하나), match_codes, extensions, rate} —
+    단어 목록이 없으면 미등록, `-r`(리다이렉트) 없음, `-o` JSON 결과를 증거로.
+  - `oob.new_payload`/`oob.poll` — `interactsh_server`(자체 호스팅)가 있을 때만. `oast.*`·`interact.sh` 공개 서버는 거부.
+- 모든 도구: OS 프록시 환경 변수를 지운 채 실행(H6), `upstream_proxy` 는 각 도구 옵션으로만 전달. Kill Switch 는
+  `tools._run_cancelable` 재사용. `read_only=False`(sqlmap·nuclei·ffuf — 재시도 안 함). 승인 규칙 없음은
+  `test_intercept_rules_cover_nonread_tools` 에 OD3 근거로 예외 명시.
+- 테스트 `test_ext_tools.py` 9개(가짜 실행 파일): 미등록 조건, sqlmap 고정 플래그·프록시 환경 제거·upstream 전달, risk 3/임의 옵션
+  스키마 차단, nuclei 공개 OOB 차단/자체 서버 사용, ffuf 단어 목록 조건·JSON 결과, interactsh 공개 서버 거부·페이로드 추출,
+  비정상 종료, Kill Switch. 전체 445 통과(실패 0).
+- **미확인(실제 도구 없음)**: 각 도구의 실제 출력 형식, sqlmap 의 `--answers` 처리, nuclei 템플릿 안의 리다이렉트 설정,
+  interactsh-client 의 세션 파일(`-sf`) 재사용·페이로드 출력 위치. 설치 후 실제 바이너리로 다시 확인해야 한다.
+
+**추후 일괄 설치 목록(OD2)** — 설치는 다운로드라 그때 사용자 확인 후 진행:
+| 도구 | 설치 방법(예) | 설정 키 |
+|---|---|---|
+| sqlmap | `pip install sqlmap` 또는 공식 git | `sqlmap_path` |
+| nuclei + nuclei-templates | `go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest` 후 `nuclei -ut` | `nuclei_path` |
+| ffuf | `go install github.com/ffuf/ffuf/v2@latest` | `ffuf_path` |
+| 단어 목록 | SecLists 일부(예: Discovery/Web-Content/common.txt) → `data/wordlists/` | `wordlists_dir` |
+| interactsh-client + **자체 interactsh 서버** | `go install github.com/projectdiscovery/interactsh/cmd/interactsh-client@latest`, 서버는 별도 호스팅 | `interactsh_path`, `interactsh_server` |
