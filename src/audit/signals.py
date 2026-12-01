@@ -24,12 +24,15 @@ _INJECTION_PATTERNS = {
     # 넣으면 정상 요청까지 전부 SSRF 시도로 오분류한다. 클라우드 메타데이터 주소·위험 스킴만 본다.
     "SSRF": re.compile(r"(file|gopher|dict)://|169\.254\.169\.254|100\.100\.100\.200|"
                        r"metadata\.google\.internal|metadata\.azure\.com", re.I),
-    # 템플릿 엔진이 산술식을 평가하는지 보는 고전적 산술 프로브. 문자열 그대로 반사되는지(평가 안 됨)와
-    # 계산된 값이 나오는지(평가됨)를 checker 가 구분한다.
-    "SSTI": re.compile(r"\{\{\s*7\s*\*\s*7\s*\}\}|\$\{\s*7\s*\*\s*7\s*\}|<%=?\s*7\s*\*\s*7\s*%>|#\{\s*7\s*\*\s*7\s*\}"),
-    "CMDI": re.compile(r"[;&|]\s*(cat\s+/etc/passwd|id|whoami|uname\s*-?a?)\b|"
+    # 템플릿 엔진이 산술식을 평가하는지 보는 산술 프로브(L: 7*7 고정이 아니라 임의의 a*b). 문자열 그대로
+    # 반사되는지(평가 안 됨)와 계산된 곱이 나오는지(평가됨)를 checker 가 구분한다.
+    "SSTI": re.compile(r"\{\{\s*\d+\s*\*\s*\d+\s*\}\}|\$\{\s*\d+\s*\*\s*\d+\s*\}|<%=?\s*\d+\s*\*\s*\d+\s*%>|"
+                       r"#\{\s*\d+\s*\*\s*\d+\s*\}"),
+    # L: Windows 명령(ver, type …win.ini) 추가. 명령 이름 뒤에 '=' 가 오면 평범한 쿼리 매개변수(`&id=5`)라 제외한다.
+    "CMDI": re.compile(r"[;&|]\s*(cat\s+/etc/passwd|id|whoami|uname(?:\s+-a)?|ver|type\s+\S*win\.ini)\b(?!=)|"
                        r"\$\(\s*(id|whoami|uname)[^)]*\)|`\s*(id|whoami|uname)[^`]*`", re.I),
 }
+_SSTI_PRODUCT = re.compile(r"(?:\{\{|\$\{|<%=?|#\{)\s*(\d+)\s*\*\s*(\d+)\s*(?:\}\}|\}|%>)")
 
 
 def _flatten_strings(value) -> list[str]:
@@ -124,6 +127,26 @@ _SQL_ERROR_SIGNATURES = re.compile(
     r"SQL syntax.*MySQL|Warning.*mysqli?_|ORA-\d{5}|Microsoft SQL Server|"
     r"Unclosed quotation mark|SQLite3?::\w*Exception|PostgreSQL.*ERROR|pg_query\(\)|SQLSTATE\[", re.I)
 _ENCODED = re.compile(r"&lt;|&gt;|%3C|%3E|&#x3c;|&#60;", re.I)
+# Burp 래퍼는 줄바꿈을 이스케이프된 글자("\r\n", JSON 에 한 번 더 싸이면 "\\r\\n")로 담는다 — 둘 다 받는다
+_HEAD_END = re.compile(r"\r\n\r\n|\n\n|(?:\\{1,2}r\\{1,2}n){2}")
+_CONTENT_TYPE = re.compile(r"content-type\s*:\s*([^\r\n\\;]+)", re.I)
+
+
+def response_text(body: bytes) -> str:
+    """판정은 **응답만** 보고 한다(L). Burp MCP 는 `HttpRequestResponse{httpRequest=…, httpResponse=…}` 로 요청과
+    응답을 한 덩어리로 돌려준다 — 요청 쪽에 든 페이로드를 '응답에 반사됐다'로 보면 XSS·SSTI 가 늘 일치한다(L0 재현).
+    래퍼가 아니면(http.request·그 밖의 도구 출력) 그대로."""
+    text = body.decode("utf-8", errors="replace")
+    marker = text.find("httpResponse=")
+    return text[marker + len("httpResponse="):] if marker >= 0 else text
+
+
+def _split_response(text: str) -> tuple[str | None, str]:
+    """(헤더부, 본문). 상태 줄로 시작하는 HTTP 응답이 아니면 헤더를 모른다(None) — 본문 전체로 본다."""
+    if not re.match(r"\s*HTTP/\d(?:\.\d)?\s+\d{3}", text):
+        return None, text
+    m = _HEAD_END.search(text)
+    return (text[:m.start()], text[m.end():]) if m else (text, "")
 
 
 def verify_sqli(args: dict, body: bytes) -> SignalResult:
@@ -131,9 +154,10 @@ def verify_sqli(args: dict, body: bytes) -> SignalResult:
 
     일반 500 오류와 구분하기 위해 엔진을 특정하는 문구를 요구한다. 차등(diff)/행동 기반 검증은 아니다 —
     요청·응답 쌍을 비교하는 재현 가능한 검증은 별도 구현이 필요하며, 그 전까지는 이 신호만으로 FAIL 을
-    자동 확정하지 않고 사람 검토로 보낸다(worker.py).
+    자동 확정하지 않고 사람 검토로 보낸다(worker.py). 같은 오류가 페이로드 없는 기준 응답에도 있으면 worker 가
+    불일치로 바꾼다(L, LD3 — 기존 증거로만).
     """
-    text = body.decode("utf-8", errors="replace")
+    text = response_text(body)
     m = _SQL_ERROR_SIGNATURES.search(text)
     if not m:
         return SignalResult(False, "DB 엔진을 특정하는 오류 문구 없음(일반 500과 구분 불가)")
@@ -182,19 +206,21 @@ def pairing_key(args: dict) -> str | None:
     return json.dumps(_normalize_bool(args), sort_keys=True, ensure_ascii=False)
 
 
-def verify_sqli_boolean_diff(true_body: bytes, false_body: bytes) -> SignalResult:
+def verify_sqli_boolean_diff(true_body: bytes, false_body: bytes, noise: int = 0) -> SignalResult:
     """참/거짓 조건을 제외하면 완전히 같은 요청인데, 응답이 의미 있게 달라지는지만 본다(차등/행동 기반).
 
     SQL 오류 문구가 전혀 없어도 이 신호만으로 확정할 수 있다 — SQLi 중 유일한 비-오류-기반 신호. 길이
-    차이가 너무 작으면(동적 타임스탬프 등 잡음) 우연으로 보고 매치로 치지 않는다.
+    차이가 너무 작으면(동적 타임스탬프 등 잡음) 우연으로 보고 매치로 치지 않는다. noise 는 페이로드 없는 같은
+    지점 응답들끼리의 길이 차이(L, LD3 — worker 가 기존 증거에서 잰다). 그 3배를 넘어야 의미 있는 차이로 본다.
     """
-    t, f = true_body.decode("utf-8", errors="replace"), false_body.decode("utf-8", errors="replace")
+    t, f = response_text(true_body), response_text(false_body)
     if t == f:
         return SignalResult(False, "참/거짓 조건 응답이 완전히 동일함(차이 없음)")
     delta = abs(len(t) - len(f))
-    threshold = max(20, int(0.02 * max(len(t), len(f))))  # 아주 작은 길이 차이는 잡음으로 본다
+    threshold = max(20, int(0.02 * max(len(t), len(f))), 3 * noise)  # 아주 작은 길이 차이는 잡음으로 본다
     if delta < threshold:
-        return SignalResult(False, f"참/거짓 응답 길이 차이({delta}자)가 잡음 수준이라 판단 보류(기준 {threshold}자)")
+        why = f", 기준 응답끼리도 {noise}자 차이" if noise else ""
+        return SignalResult(False, f"참/거짓 응답 길이 차이({delta}자)가 잡음 수준이라 판단 보류(기준 {threshold}자{why})")
     return SignalResult(True, f"참({len(t)}자)/거짓({len(f)}자) 조건 응답 길이가 {delta}자 다름 "
                               "(불린 기반 차등 신호 — SQL 오류 문구 없이도 주입 지점이 응답을 바꿈을 시사)")
 
@@ -208,22 +234,52 @@ def verify_xss(args: dict, body: bytes) -> SignalResult:
     probes = sorted({s for s in _flatten_strings(args) if _INJECTION_PATTERNS["XSS"].search(s)}, key=len, reverse=True)
     if not probes:
         return SignalResult(False, "요청 인자에서 XSS 페이로드를 찾지 못함")
-    text = body.decode("utf-8", errors="replace")
-    probe = probes[0]
-    idx = text.find(probe)
+    head, text = _split_response(response_text(body))
+    if head is not None:  # L: 헤더를 알면 HTML 계열일 때만(LD4: 헤더를 모르면 지금처럼 HTML 로 간주)
+        ct = _CONTENT_TYPE.search(head)
+        if ct and not re.search(r"html", ct.group(1), re.I):
+            return SignalResult(False, f"반사는 됐을 수 있으나 응답이 HTML 이 아님(Content-Type: {ct.group(1).strip()}) — "
+                                       "브라우저가 스크립트로 실행하지 않음")
+    # 원문 그대로, URL 인코딩을 푼 형태, 그리고 긴 문자열(원시 요청 전체 등) 안의 XSS 조각만 따로 — 인자 전체가
+    # 응답에 그대로 있을 리는 없으므로 조각 단위로 찾아야 한다(L: 응답만 보게 되면서 드러남)
+    candidates = sorted({p for s in probes for d in (s, urllib.parse.unquote_plus(s))
+                         for p in (d, *(m.group(0) for m in _XSS_FRAGMENT.finditer(d)))
+                         if _INJECTION_PATTERNS["XSS"].search(p)}, key=len, reverse=True)
+    probe, idx = next(((p, text.find(p)) for p in candidates if text.find(p) >= 0), (candidates[0], -1))
     if idx < 0:
         return SignalResult(False, "보낸 페이로드가 응답에 반사되지 않음(인과관계 없음)")
     window = text[max(0, idx - 20):idx + len(probe) + 20]
     if _ENCODED.search(window):
         return SignalResult(False, "페이로드가 반사됐으나 반사 지점이 인코딩되어 있어 실행 불가능으로 판단")
+    inert = _inert_context(text, idx, probe)
+    if inert:
+        return SignalResult(False, f"페이로드가 반사됐으나 {inert} 안이라 스크립트로 실행되지 않음(빠져나오는 문자열 없음)")
     return SignalResult(True, f"보낸 페이로드 '{probe[:60]}' 가 인코딩 없이 응답에 그대로 반사됨(실행 가능한 문맥으로 추정)")
+
+
+_XSS_FRAGMENT = re.compile(r"(?:</\w+>)?<script\b[^>]*>.*?</script\s*>|(?:</\w+>)?<[a-z][^<>]*\bon(?:error|load|"
+                           r"mouseover|focus)\s*=[^<>]*>|javascript:[^\s\"'<>&]+", re.I | re.S)
+_INERT_TAGS = ("textarea", "title", "noscript", "xmp", "noembed", "iframe", "plaintext")
+
+
+def _inert_context(text: str, idx: int, probe: str) -> str | None:
+    """반사 지점이 HTML 이 해석하지 않는 문맥(주석, 원시 텍스트 요소) 안인지. 페이로드 자신이 그 문맥을 닫고
+    나오면(예: '</textarea><script>…') 실행 가능하므로 None."""
+    before, low_probe = text[:idx].lower(), probe.lower()
+    if before.rfind("<!--") > before.rfind("-->") and "-->" not in low_probe:
+        return "HTML 주석"
+    for tag in _INERT_TAGS:
+        if before.rfind(f"<{tag}") > before.rfind(f"</{tag}") and f"</{tag}" not in low_probe:
+            return f"<{tag}> 요소"
+    return None
 
 
 _STATUS_LINE = re.compile(r"HTTP/\d\.\d\s+(\d{3})")  # 줄 시작 고정 안 함: Burp MCP 는 응답을
 # HttpRequestResponse{...httpResponse=HTTP/1.1 200 ...} 형태로 감싸서 줄바꿈 없이 돌려준다(실측). 요청
 # 줄의 "HTTP/1.1" 뒤에는 숫자 3자리가 오지 않으므로 줄 위치를 안 봐도 요청/응답을 혼동하지 않는다.
 _REJECTION_MARKERS = re.compile(r"\b(csrf|forbidden|invalid.{0,10}token|cross.site|same.origin|access denied)\b", re.I)
-_SUCCESS_CODES = {200, 201, 202, 204, 301, 302, 303}
+# L: 3xx 는 성공으로 치지 않는다 — 세션이 없거나 거부돼 로그인 화면으로 튕긴 302 가 가장 흔하다(L0 재현).
+_SUCCESS_CODES = {200, 201, 202, 204}
 
 
 def verify_csrf(args: dict, body: bytes) -> SignalResult:
@@ -234,11 +290,13 @@ def verify_csrf(args: dict, body: bytes) -> SignalResult:
     보지만, 그래도 SQLi/XSS 보다 약한 신호다 — worker.py 는 이 신호만으로 체크리스트 FAIL 을 확정하지
     않는다(CLAUDE.md §7B).
     """
-    text = body.decode("utf-8", errors="replace")
+    text = response_text(body)
     m = _STATUS_LINE.search(text)
     if not m:
         return SignalResult(False, "응답에서 상태 코드를 찾지 못함")
     status = int(m.group(1))
+    if 300 <= status < 400:
+        return SignalResult(False, f"상태 {status} 리다이렉트 — 로그인 화면으로 튕긴 것일 수 있어 성공으로 보지 않음")
     if status not in _SUCCESS_CODES:
         return SignalResult(False, f"요청이 성공 코드를 받지 못함(상태 {status})")
     rej = _REJECTION_MARKERS.search(text)
@@ -248,9 +306,10 @@ def verify_csrf(args: dict, body: bytes) -> SignalResult:
                               "받음(단일 요청 근사치 — 정상 토큰과의 차등 비교 아님)")
 
 
+_WIN_INI = r"; for 16-bit app support|\[fonts\]\s*(?:\r?\n|\\r\\n|\\n)"  # Windows 내부 파일(win.ini) 고유 내용
 _SSRF_EVIDENCE = re.compile(
     r"ami-id|iam/security-credentials|computeMetadata|instance/service-accounts|"
-    r"compute/metadata|root:[^\r\n]*:0:0:", re.I)
+    r"compute/metadata|root:[^\r\n]*:0:0:|" + _WIN_INI, re.I)
 
 
 def verify_ssrf(args: dict, body: bytes) -> SignalResult:
@@ -258,7 +317,7 @@ def verify_ssrf(args: dict, body: bytes) -> SignalResult:
     막거나 SSRF 방화벽이 있을 수 있음) — 클라우드 메타데이터 응답 키나 /etc/passwd 같은, 내부 자원에만
     있는 고유한 내용이 응답에 그대로 있어야 한다.
     """
-    text = body.decode("utf-8", errors="replace")
+    text = response_text(body)
     m = _SSRF_EVIDENCE.search(text)
     if not m:
         return SignalResult(False, "내부/메타데이터 자원 고유의 내용이 응답에 없음(서버가 실제로 가져왔다는 증거 없음)")
@@ -266,51 +325,71 @@ def verify_ssrf(args: dict, body: bytes) -> SignalResult:
 
 
 def verify_ssti(args: dict, body: bytes) -> SignalResult:
-    """보낸 산술 표현식 문자열이 그대로 반사됐는지가 아니라, 평가된 결과값(7*7=49)이 응답에 있는지를 본다.
+    """보낸 산술 표현식 문자열이 그대로 반사됐는지가 아니라, 평가된 곱이 응답에 있는지를 본다.
 
-    '{{7*7}}' 문자열이 그대로 보이면 템플릿이 평가하지 않고 에코한 것뿐이다 — 반드시 계산된 값만 있어야
-    인과관계가 성립한다. 다만 '49' 는 흔한 숫자라 페이지에 우연히 있을 수 있다는 한계는 그대로 남는다
-    (오류 기반 신호인 SQLi 와 달리 결과가 숫자 하나뿐이라 SQLi 보다도 약한 신호).
+    '{{a*b}}' 문자열이 그대로 보이면 템플릿이 평가하지 않고 에코한 것뿐이다 — 계산된 값만 있어야 인과관계가
+    성립한다(L: 7*7 고정이 아니라 임의의 a*b). 곱이 흔한 수(예: 49)면 페이지에 우연히 있을 수 있다는 한계는 그대로
+    남는다 — LD2 로 그 경우도 일치로 두되 사유에 적는다. 큰 수(예: 1337*7331)를 쓰면 이 한계가 사라진다.
     """
-    probes = [s for s in _flatten_strings(args) if _INJECTION_PATTERNS["SSTI"].search(s)]
-    if not probes:
+    exprs = [m for s in _flatten_strings(args) for c in (s, urllib.parse.unquote_plus(s))
+             for m in _SSTI_PRODUCT.finditer(c)]
+    if not exprs:
         return SignalResult(False, "요청 인자에서 SSTI 산술 프로브를 찾지 못함")
-    text = body.decode("utf-8", errors="replace")
-    probe = probes[0]
+    text = response_text(body)
+    m = exprs[0]
+    probe, product = m.group(0), str(int(m.group(1)) * int(m.group(2)))
     if probe in text:
         return SignalResult(False, "보낸 표현식이 그대로 반사됨(평가되지 않고 에코된 것으로 추정)")
-    if "49" not in text:
-        return SignalResult(False, "평가된 결과값(49)이 응답에 없음(인과관계 없음)")
-    return SignalResult(True, f"템플릿 표현식 '{probe}' 가 그대로 반사되지 않고 평가된 결과(49)로 응답에 나타남 "
-                              "(산술 평가 신호 — 49 가 우연히 있을 가능성은 배제하지 못함)")
+    if not re.search(rf"(?<!\d){product}(?!\d)", text):
+        return SignalResult(False, f"평가된 결과값({product})이 응답에 없음(인과관계 없음)")
+    weak = " — 흔한 수라 페이지에 우연히 있을 가능성은 배제하지 못함" if len(product) <= 3 else ""
+    return SignalResult(True, f"템플릿 표현식 '{probe}' 가 그대로 반사되지 않고 평가된 결과({product})로 응답에 나타남"
+                              f"(산술 평가 신호{weak})")
 
 
-_XXE_EVIDENCE = re.compile(r"root:[^\r\n]*:0:0:", re.I)
+_XXE_EVIDENCE = re.compile(r"root:[^\r\n]*:0:0:|" + _WIN_INI, re.I)
 
 
 def verify_xxe(args: dict, body: bytes) -> SignalResult:
     """엔티티 선언을 보냈다는 사실만으로는 부족하다 — 그 엔티티가 실제로 해석(expand)돼 응답에 내부 파일
     내용(예: /etc/passwd)이 그대로 나타나야 한다.
     """
-    text = body.decode("utf-8", errors="replace")
+    text = response_text(body)
     m = _XXE_EVIDENCE.search(text)
     if not m:
         return SignalResult(False, "엔티티가 해석된 내부 파일 내용(예: /etc/passwd)이 응답에 없음")
     return SignalResult(True, f"XXE 의심 엔티티 선언을 보낸 요청의 응답에 해석된 내부 파일 내용 발견: '{m.group(0)[:60]}'")
 
 
-_CMD_EVIDENCE = re.compile(r"uid=\d+\([^)]+\)\s+gid=\d+|root:[^\r\n]*:0:0:|\b(Linux|Darwin)\s+\S+\s+\d+\.\d+\.\d+", re.I)
+# L: 보낸 명령과 그 명령 고유의 출력이 짝이 맞아야 한다. 예전엔 어떤 명령을 보냈든 응답 어딘가의 커널 버전
+# 문자열("Linux server 5.15.0")만으로 일치했다(L0 재현).
+_CMD_PAIRS = [
+    ("id", re.compile(r"\bid\b(?!=)", re.I), re.compile(r"uid=\d+\([^)]+\)\s+gid=\d+", re.I)),
+    ("cat /etc/passwd", re.compile(r"/etc/passwd", re.I), re.compile(r"root:[^\r\n]*:0:0:", re.I)),
+    ("uname", re.compile(r"\buname\b", re.I), re.compile(r"\b(Linux|Darwin)\s+\S+\s+\d+\.\d+\.\d+", re.I)),
+    ("whoami(Windows)", re.compile(r"\bwhoami\b", re.I), re.compile(r"nt authority\\|iis apppool\\", re.I)),
+    ("type win.ini", re.compile(r"win\.ini", re.I), re.compile(_WIN_INI, re.I)),
+    ("ver", re.compile(r"[;&|]\s*ver\b(?!=)", re.I), re.compile(r"Microsoft Windows \[Version \d", re.I)),
+]
 
 
 def verify_cmdi(args: dict, body: bytes) -> SignalResult:
-    """셸 메타문자 뒤에 명령 이름이 있다는 사실만으로는 부족하다 — 그 명령 고유의 출력 형태(id 의
-    uid=.../gid=..., uname 의 커널 문자열, /etc/passwd 내용)가 응답에 그대로 있어야 한다.
+    """셸 메타문자 뒤에 명령 이름이 있다는 사실만으로는 부족하다 — **보낸 그 명령** 고유의 출력 형태(id 의
+    uid=.../gid=..., uname 의 커널 문자열, /etc/passwd 내용, Windows 의 whoami·win.ini·ver)가 응답에 있어야 한다.
     """
-    text = body.decode("utf-8", errors="replace")
-    m = _CMD_EVIDENCE.search(text)
-    if not m:
-        return SignalResult(False, "명령 실행 결과로 보이는 고유 출력(uid=.., 커널 문자열, /etc/passwd 등)이 응답에 없음")
-    return SignalResult(True, f"명령 주입 의심 페이로드를 보낸 요청의 응답에 명령 실행 결과로 보이는 출력 발견: '{m.group(0)[:60]}'")
+    sent = " ".join(c for s in _flatten_strings(args) for c in (s, urllib.parse.unquote_plus(s)))
+    text = response_text(body)
+    tried = []
+    for name, cmd, evidence in _CMD_PAIRS:
+        if not cmd.search(sent):
+            continue
+        tried.append(name)
+        m = evidence.search(text)
+        if m:
+            return SignalResult(True, f"명령 주입 페이로드({name})의 고유 출력이 응답에 있음: '{m.group(0)[:60]}'")
+    if not tried:
+        return SignalResult(False, "보낸 명령을 특정하지 못함(id/cat /etc/passwd/uname/whoami/type win.ini/ver)")
+    return SignalResult(False, f"보낸 명령({', '.join(tried)})의 고유 출력이 응답에 없음")
 
 
 SIGNALS = {"SQLI": verify_sqli, "XSS": verify_xss, "CSRF": verify_csrf, "SSRF": verify_ssrf,

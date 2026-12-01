@@ -1419,3 +1419,65 @@ Planner 가 매 라운드 이 실행에서 허용되지 않은 `mcp:burp/send_ht
   read 전용만 받아 `http.request` 를 거부한다(다음 라운드 planner 가 대신 제안함 — 의도된 동작).
 - 인증 세션(static/form/json)은 로컬 HTTP 서버 단위 테스트로만 확인했다 — 실제 로그인이 필요한 대상으로 모델 실행은
   **미확인**(baseline-demo 가 꺼져 있음).
+
+---
+
+## L. 결정론적 탐지 신호 오탐 수정 (2026-12-01 작성, LD1~LD4 확정, 구현 완료)
+
+2026-11-24 현업 관점 평가의 2순위. 자동 신호(`src/audit/signals.py`)가 만든 finding 은 상태가 CANDIDATE 이지만 화면엔
+"규칙 확정"으로 보이고, 재검증(REPRODUCED/FIXED)·실행 비교(G6/H2)·LLM 교차 검증의 근거로도 쓰인다 — 오탐이 그대로 번진다.
+
+### L0. 재현(2026-12-01, 현재 코드에 직접 입력)
+
+| 입력 | 실제 | 현재 판정 |
+|---|---|---|
+| Burp `send_http1_request` 출력, 응답은 반사 안 함 | 요청 줄에만 페이로드 | XSS 일치 |
+| `{{7*7}}` 보냄, 페이지에 "Showing 49 results" | 평가 안 됨 | SSTI 일치 |
+| 상태 변경 요청에 302 → /login | 세션 없어 튕김 | CSRF 일치 |
+| `;id` 보냄, 문서 페이지에 "Linux server 5.15.0" | 명령 실행 아님 | CMDI 일치 |
+| JSON API(`application/json`)가 입력을 되돌려줌 | 실행 불가 문맥 | XSS 일치 |
+
+### L1. 수정 설계(결정 불필요한 것)
+
+1. **응답만 본다**: Burp 래퍼(`httpRequest=… , httpResponse=…`)면 `httpResponse=` 뒤만 판정 대상으로 쓴다(모든 신호 공통).
+   K 의 `http.request` 는 이미 응답만 저장한다.
+2. **XSS 문맥**: 응답 헤더에 Content-Type 이 있으면 HTML 계열(`text/html`, `application/xhtml+xml`)일 때만 일치. 반사 지점이
+   HTML 주석·`<textarea>`·`<title>`·`<noscript>`·`<xmp>` 안이면 불일치.
+3. **CSRF**: 성공은 2xx 만. 3xx 는 로그인 리다이렉트일 수 있어 불일치(보류 사유 기록).
+4. **CMDI**: 페이로드에 쓴 명령과 그 명령 고유의 출력이 짝이 맞아야 일치(`id`→`uid=…gid=`, `cat /etc/passwd`→`root:x:0:0`,
+   `uname`→커널 문자열). Windows 추가: `whoami`→`도메인\사용자`, `type …win.ini`→`[fonts]`, `ver`→`Microsoft Windows [Version`.
+   XXE/SSRF 증거에도 `win.ini` 의 `[fonts]` 추가.
+5. **SSTI**: `{{7*7}}` 고정 대신 임의의 `{{a*b}}`(`${}`·`<%= %>`·`#{}` 동일)를 인식하고 그 곱을 찾는다.
+6. 화면 라벨 "규칙 확정" → "자동 신호"(검토 전이라는 뜻이 드러나게).
+
+### L-결정. 구현 전 사용자 확인 필요
+
+| ID | 질문 | 제안 기본값 |
+|---|---|---|
+| LD1 | 검증 모델(verifier_model) 없이 LLM 이 단독으로 낸 finding 을 곧바로 CONFIRMED 로 두는 경로 | 막는다 — 검증 모델이 없으면 LLM_PROPOSED·NEEDS_REVIEW 로 남겨 사람이 본다 |
+| LD2 | SSTI 곱이 흔한 수(3자리 이하, 예: 49)일 때 | 불일치(사실로만 남김). Planner/Worker 프롬프트에 큰 수(예: `{{1337*7331}}`)를 쓰라고 안내 |
+| LD3 | SQLi 오류 기반·불린 차등의 기준 응답 | 같은 실행의 기존 증거(같은 자산·메서드·경로, 페이로드 없음)와 비교 — 기준에도 같은 DB 오류가 있으면 불일치. 기준이 없으면 지금처럼 판정(추가 요청은 보내지 않음) |
+| LD4 | XSS 판정 시 응답 헤더가 없는 출력(헤더를 안 주는 도구) | 지금처럼 HTML 로 간주 |
+
+**사용자 확정(2026-12-01)**: LD1 = 막기, LD2 = **일치 유지**(제안 기본값과 다름 — `{{7*7}}`→49 도 일치, 대신 사유에
+"흔한 수라 우연 가능성 배제 못함"을 적는다), LD3 = 기존 증거로만, LD4 = HTML 로 간주.
+
+**구현 완료(2026-12-01)** — 마이그레이션 없음.
+- `signals.response_text()` 로 모든 신호가 **응답만** 본다(Burp 래퍼의 `httpResponse=` 뒤). 래퍼의 줄바꿈은 한 번 또는 두
+  번 이스케이프된 글자로 들어오므로 헤더/본문 구분이 둘 다 받는다.
+- XSS: Content-Type 이 있으면 HTML 계열만, 주석·`textarea`/`title`/`noscript`/`xmp`/`noembed`/`iframe`/`plaintext` 안이면
+  불일치(페이로드가 그 문맥을 닫고 나오면 일치). 긴 인자(원시 요청 전체)에서 XSS 조각만 뽑아 찾는다 — 응답만 보게 되면서
+  "인자 전체 문자열을 찾던" 방식이 Burp 의 진짜 반사까지 놓치는 걸 테스트가 잡아 함께 고침. URL 인코딩된 페이로드도 디코딩해 찾음.
+- CSRF: 성공은 2xx 만, 3xx 는 사유와 함께 불일치. SSTI: 임의의 `a*b`(네 가지 구문), 곱이 다른 수의 일부면 불일치.
+- CMDI: 보낸 명령↔고유 출력 짝(id·cat /etc/passwd·uname·whoami(Windows)·type win.ini·ver). 분류기가 `&id=5` 같은 평범한
+  매개변수를 CMDI 시도로 보던 기존 오분류도 수정(명령 뒤 `=` 면 제외). XXE/SSRF 증거에 `win.ini` 추가.
+- SQLi(LD3, `worker._clean_baselines`): 같은 실행·자산·메서드·경로의 **페이로드 없는** 기존 증거를 기준으로, 기준에도 같은 DB
+  오류가 있으면 불일치. 불린 차등은 기준 응답 2개 이상이면 그 길이 차이의 3배를 잡음 하한으로 쓴다. 추가 요청 없음.
+- LD1: `create_llm_finding(provisional=True)` 가 기본. 교차 검증 모델이 없으면 LLM_PROPOSED·NEEDS_REVIEW 로 남고 확정 알림 없음.
+- 화면 라벨: `VERIFICATION_LABEL` 키가 실제 값(RULE_CONFIRMED 등)과 달라 원문이 보이던 것을 고치고 "자동 신호(검토 필요)",
+  "AI 제안(검토 필요)", "AI 교차 검증 동의", "사람 확인"으로 바꿈.
+- 검증: L0 재현 5건 중 4건 불일치로 바뀜(SSTI 49 는 LD2 대로 일치 유지). 새 테스트 `test_signal_false_positives.py`(21개, SQLi
+  기준 응답은 실제 DB·rollback). 의도적으로 바뀐 동작을 단언하던 기존 테스트 3개 갱신(LLM 단독 즉시 확정, 302 CSRF 성공 2곳).
+  전체 426 통과(실패 0). `tsc`·`npm run build` 통과, 브라우저에서 두 라벨 표시 확인 후 검증용 실행 소프트 삭제.
+- 남은 한계: 신호는 여전히 응답 하나(또는 참/거짓 한 쌍) 기반이다. 시간 기반·블라인드(OOB) 계열은 없음(I1 P2 외부 콜백 수신기).
+  SQLi 기준 응답이 실행 안에 없으면 예전처럼 판정한다(LD3).

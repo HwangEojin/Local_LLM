@@ -144,8 +144,13 @@ class VerifyCsrf(unittest.TestCase):
         self.assertFalse(r.matched)
 
     def test_success_without_rejection_wording_matches(self):
-        r = signals.verify_csrf({}, b"HTTP/1.1 302 Found\r\nLocation: /account\r\n\r\n")
+        r = signals.verify_csrf({}, b"HTTP/1.1 200 OK\r\n\r\n<html>email updated</html>")
         self.assertTrue(r.matched)
+
+    def test_redirect_is_not_success(self):
+        # L: 3xx 는 로그인 화면으로 튕긴 것일 수 있어 성공으로 치지 않는다(L0 재현: 302 → /login 이 일치했었음)
+        r = signals.verify_csrf({}, b"HTTP/1.1 302 Found\r\nLocation: /login\r\n\r\n")
+        self.assertFalse(r.matched)
 
     def test_status_line_matches_inside_burp_json_wrapper(self):
         # 실제 Burp MCP 응답은 "HttpRequestResponse{...httpResponse=HTTP/1.1 200 ...}" 처럼 줄바꿈 없는

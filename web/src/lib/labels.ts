@@ -35,11 +35,13 @@ export const AUTONOMY_LABEL: Record<string, string> = {
   full: "범위 내 자동",
 };
 
+// L: findings.verification 실제 값으로 키를 맞춘다(예전엔 키가 RULE/HUMAN 이라 RULE_CONFIRMED 가 원문 그대로 보였다).
+// 자동 신호는 사람이 검토하기 전이라 '확정'이라고 쓰지 않는다.
 export const VERIFICATION_LABEL: Record<string, string> = {
-  LLM_CONFIRMED: "AI 확정",
-  LLM_PROPOSED: "단일 모델 제안", // G2: 교차 검증 대기 중(verifier_model 지정 시)
-  HUMAN: "사람 확인",
-  RULE: "규칙 확정",
+  LLM_CONFIRMED: "AI 교차 검증 동의",
+  LLM_PROPOSED: "AI 제안(검토 필요)", // L(LD1): 교차 검증 모델이 없으면 여기서 멈추고 사람이 판정
+  REVIEWER_CONFIRMED: "사람 확인",
+  RULE_CONFIRMED: "자동 신호(검토 필요)",
 };
 
 // 자산 verification(G5-b, UPGRADE_PLAN.md) — Finding.verification 과는 다른 값 집합

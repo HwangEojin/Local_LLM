@@ -618,17 +618,15 @@ def _report_llm_finding(ctx, fnd: dict, assets: dict, known: set[str]) -> None:
                                              vuln_class=fnd["vuln_class"],
                                              rationale=mask_secrets(fnd["rationale"]), remediation=fnd["remediation"],
                                              evidence_ids=sorted(cited), model=proposer_model,
-                                             provisional=bool(verifier_spec))
+                                             provisional=True)  # L(LD1): 모델 혼자의 판단으로는 확정하지 않는다
     if not fid:
         return
     worker.record_llm_vote(conn, run_id, fid, proposer_model, "proposer", "CONFIRMS",
                            fnd["rationale"], sorted(cited))
-    db.audit(conn, run_id, "llm_finding_proposed" if verifier_spec else "llm_finding_confirmed",
-             {"finding_id": str(fid), "title": fnd["title"], "model": proposer_model, "created": created})
-    if not verifier_spec:
-        if created:  # 병합된 경우는 이미 확정됐었거나(재알림 안 함) upsert 가 재오픈 알림을 따로 보냄(D3)
-            notify.notify_finding_confirmed(conn, ctx.cfg, run_id, fid, title=fnd["title"],
-                                            actor=f"llm:{proposer_model}")
+    db.audit(conn, run_id, "llm_finding_proposed",
+             {"finding_id": str(fid), "title": fnd["title"], "model": proposer_model, "created": created,
+              "cross_check": bool(verifier_spec)})
+    if not verifier_spec:  # 교차 검증 모델이 없으면 LLM_PROPOSED·NEEDS_REVIEW 로 남아 사람이 판정한다 — 확정 알림 없음
         return
     if not created:
         return  # G1 로 기존 finding 에 합쳐짐 — 새 주장이 아니므로 다시 검증하지 않는다

@@ -54,28 +54,20 @@ class LlmFindingTest(unittest.TestCase):
         ctx = runs.build_context(self.cfg, self.conn, run)
         return run, ctx, asset_id, str(eid)
 
-    def test_cited_real_evidence_is_confirmed_immediately(self):
+    def test_cited_real_evidence_without_verifier_waits_for_human(self):
+        """L(LD1): 교차 검증 모델이 없으면 모델 혼자의 판단으로 확정하지 않는다 — LLM_PROPOSED·NEEDS_REVIEW."""
         run, ctx, asset_id, eid = self._run_with_known_evidence()
         ctx.llm = _FakeLLM({})
-        assets = {"baseline-demo": asset_id}
         explore._report_llm_finding(ctx, {
-            "target_id": "baseline-demo", "title": "LLM 직접 확정 테스트", "vuln_class": "OTHER",
+            "target_id": "baseline-demo", "title": "LLM 단독 제안 테스트", "vuln_class": "OTHER",
             "rationale": "증거에서 직접 확인됨", "remediation": "패치", "evidence_ids": [eid],
-        }, assets, {eid})
+        }, {"baseline-demo": asset_id}, {eid})
         row = self.conn.execute(
-            "SELECT * FROM findings WHERE run_id=%s AND title='LLM 직접 확정 테스트'", (run["id"],)).fetchone()
+            "SELECT * FROM findings WHERE run_id=%s AND title='LLM 단독 제안 테스트'", (run["id"],)).fetchone()
         self.assertIsNotNone(row)
-        self.assertEqual(row["status"], "CONFIRMED")
-        self.assertEqual(row["verification"], "LLM_CONFIRMED")
-        self.assertEqual(row["reviewed_by"], f"llm:{ctx.llm.model}")
-        linked = self.conn.execute(
-            "SELECT count(*) AS n FROM finding_evidence WHERE finding_id=%s", (row["id"],)).fetchone()["n"]
-        self.assertEqual(linked, 1)
-        hist = self.conn.execute(
-            "SELECT old_status, new_status, actor FROM finding_review_history WHERE finding_id=%s",
-            (row["id"],)).fetchone()
-        self.assertEqual(hist["new_status"], "CONFIRMED")
-        self.assertEqual(hist["actor"], f"llm:{ctx.llm.model}")
+        self.assertEqual((row["status"], row["verification"]), ("NEEDS_REVIEW", "LLM_PROPOSED"))
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) AS n FROM finding_evidence WHERE finding_id=%s", (row["id"],)).fetchone()["n"], 1)
 
     def test_citing_nonexistent_evidence_is_not_recorded(self):
         run, ctx, asset_id, eid = self._run_with_known_evidence()

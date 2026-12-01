@@ -17,7 +17,7 @@ from diagnostic_workbench import config, db, worker
 _PAYLOADS = {
     "CSRF": ({"request": "POST /account/email HTTP/1.1\r\nHost: victim.example\r\n"
                          "Cookie: session=abc123\r\nOrigin: https://attacker.example\r\n\r\nemail=x"},
-            b"HTTP/1.1 302 Found\r\nLocation: /account\r\n\r\n"),
+            b"HTTP/1.1 200 OK\r\n\r\n<html>email updated</html>"),  # L: 3xx 는 더 이상 성공 아님
     "SSRF": ({"url": "http://169.254.169.254/latest/meta-data/"}, b'{"iam/security-credentials": []}'),
     "SSTI": ({"name": "{{7*7}}"}, b"hello 49"),
     "XXE": ({"body": '<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><foo>&xxe;</foo>'},

@@ -426,7 +426,7 @@ def create_retest(conn, run_id, finding_id, *, operator, reason) -> list:
 
 
 def create_llm_finding(conn, cfg, run_id, asset_id, *, title, vuln_class, rationale, remediation, evidence_ids,
-                       model, provisional=False):
+                       model, provisional=True):
     """LLM이 자신이 인용한 실존 증거를 근거로 finding을 기록한다(CLAUDE.md §1/§7/§9).
     인용한 증거 id가 이 실행(run)에 실제로 존재하는지만 확인하는
     최소한의 데이터 무결성 검사이고, 주장(취약점이 실제로 있는지)의 실체는 검증하지 않는다 — 그게 이
@@ -439,9 +439,10 @@ def create_llm_finding(conn, cfg, run_id, asset_id, *, title, vuln_class, ration
     (upsert_exploration_finding). 주입 지점은 **인용한 첫 증거(id 정렬 기준)의 evidence.args** 에서
     Python 이 뽑는다 — LLM 이 적은 target_id/title 류 값은 신뢰 경계상 쓰지 않는다(§8-5).
 
-    G2: provisional=True(교차 검증 모델이 지정된 실행)이면 바로 확정하지 않고 LLM_PROPOSED/NEEDS_REVIEW 로
-    남긴다 — 호출자(explore._report_llm_finding)가 다른 모델로 독립 검증한 뒤 동의하면
-    promote_llm_proposed() 로 확정한다.
+    G2: provisional=True 면 바로 확정하지 않고 LLM_PROPOSED/NEEDS_REVIEW 로 남긴다 — 호출자
+    (explore._report_llm_finding)가 다른 모델로 독립 검증한 뒤 동의하면 promote_llm_proposed() 로 확정한다.
+    L(LD1, 2026-12-01): 기본값이 True 다. 교차 검증 모델이 없는 실행도 모델 혼자의 판단으로는 확정하지 않고
+    사람이 판정한다(예전엔 그 경우 곧바로 LLM_CONFIRMED·CONFIRMED 였다).
 
     반환: (finding_id, 새로 만들었는지). 호출자는 새로 만들었을 때만 이어지는 절차(최초 확정 알림 또는
     교차 검증 시작)를 밟는다 — 병합된 경우 이미 전에 처리됐거나 upsert 가 스스로 재오픈 알림을 보냈다(D3).
@@ -717,6 +718,39 @@ def _find_boolean_sibling(ctx, asset_id, exclude_evidence_id, want_classificatio
     return None
 
 
+def _clean_baselines(ctx, asset_id, args, exclude_ids, limit=3) -> list[bytes]:
+    """같은 실행·같은 자산·같은 메서드와 경로를 겨눈, **공격 페이로드가 없는** 기존 증거의 응답(L, LD3).
+
+    추가 요청은 보내지 않는다 — 이미 있는 증거(정찰·프록시 기록·다른 단계)만 쓴다. 없으면 빈 목록이고, 그때는
+    판정을 지금처럼 둔다."""
+    loc = fingerprint.locate(args)
+    if loc is None:
+        return []
+    rows = ctx.conn.execute(
+        "SELECT id, args, rel_path, sha256, success FROM evidence WHERE run_id=%s AND asset_id=%s AND success "
+        "AND NOT (id = ANY(%s::uuid[])) ORDER BY collected_at DESC LIMIT 100",
+        (ctx.run["id"], asset_id, [str(i) for i in exclude_ids])).fetchall()
+    out = []
+    for row in rows:
+        if signals.classify_payload(row["args"]) is not None or signals.classify_sqli_boolean(row["args"]):
+            continue
+        other = fingerprint.locate(row["args"])
+        if other is None or (other["method"], other["path"]) != (loc["method"], loc["path"]):
+            continue
+        data = evidence.read_bytes(row, ctx.cfg.evidence_dir)
+        if data is not None:
+            out.append(data)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _baseline_noise(baselines: list[bytes]) -> int:
+    """기준 응답끼리의 최대 길이 차이 — 2개 이상일 때만 잴 수 있다."""
+    lengths = [len(signals.response_text(b)) for b in baselines]
+    return max(lengths) - min(lengths) if len(lengths) >= 2 else 0
+
+
 def _check_sqli_boolean_diff(ctx, it, evidence_id, args, data: bytes):
     """불린 기반 SQLi 차등 검증: 참/거짓 조건 짝을 찾아 응답이 의미 있게 달라지는지 본다(CLAUDE.md §7B,
     SQL 오류 문구 없이도 확정할 수 있는 유일한 SQLi 경로). 짝을 못 찾으면 None(아직 판단 대상 아님).
@@ -733,7 +767,8 @@ def _check_sqli_boolean_diff(ctx, it, evidence_id, args, data: bytes):
     if sibling_data is None:
         return None
     true_body, false_body = (data, sibling_data) if classification == "TRUE" else (sibling_data, data)
-    outcome = signals.verify_sqli_boolean_diff(true_body, false_body)
+    noise = _baseline_noise(_clean_baselines(ctx, it["asset_id"], args, [evidence_id, sibling["id"]]))
+    outcome = signals.verify_sqli_boolean_diff(true_body, false_body, noise)
     return [evidence_id, sibling["id"]], outcome
 
 
@@ -784,6 +819,10 @@ def _promote_exploration_finding(ctx, it, fact_id, evidence_id, args, data: byte
     if result is None:
         return
     vclass, outcome = result
+    if vclass == "SQLI" and outcome.matched:  # L(LD3): 같은 DB 오류가 페이로드 없는 기준 응답에도 있으면 페이로드 탓이 아니다
+        if any(signals.verify_sqli({}, b).matched for b in _clean_baselines(ctx, it["asset_id"], args, [evidence_id])):
+            outcome = signals.SignalResult(False, "같은 지점의 페이로드 없는 기준 응답에도 같은 DB 오류 문구가 있음 — "
+                                                  "페이로드가 일으킨 오류가 아님")
     db.audit(ctx.conn, ctx.run["id"], "exploration_signal_checked",
              {"fact": str(fact_id), "vuln_class": vclass, "matched": outcome.matched, "reason": outcome.reason})
     if not outcome.matched:
