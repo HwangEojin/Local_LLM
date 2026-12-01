@@ -378,6 +378,10 @@ def _context(ctx) -> tuple[str, set[str]]:
         "GOAL: " + dump(goals[0]["payload"].get("text", "") if len(goals) == 1
                         else [g["payload"] for g in goals] if goals else ""),
         "TARGETS: " + dump({ctx.target_ids[a]: f"{t.type}:{t.value}" for a, t in ctx.targets.items()}),
+        # N: 범위 표현 대상은 그 자체를 인자로 쓸 수 없다 — 안의 구체적인 IP/서브도메인을 쓰라고 알려 준다
+        *(["TARGET_NOTES: cidr 대상은 IP 대역이다 — host/url 인자에는 그 대역 안의 개별 IP 주소만 쓸 것(호스트 이름 불가). "
+            "'*.도메인' host 대상은 그 서브도메인만 범위다(도메인 자체는 아님) — 구체적인 서브도메인 이름을 쓸 것."]
+          if any(t.type == "cidr" or "*" in t.value for t in ctx.targets.values()) else []),
         "TOOLS: " + _tools_text(tools, dump),
         "QUESTIONS (OPEN = 아직 답변 없음 — 새로 묻지 말 것, ANSWERED = 사람이 답변함 — 참고해서 진행): " +
         dump([{"id": str(q["id"]), "state": q["state"], **q["payload"]} for q in questions]),

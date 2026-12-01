@@ -11,6 +11,7 @@ import re
 from urllib.parse import urlsplit
 
 from ..models import ToolError, ToolOutput
+from ..policy import host_matches  # path 대상은 항상 False — 네트워크 트래픽 증거를 연결하지 않는다
 
 _HOST_HEADER = re.compile(r"(?i)(?:^|\\r\\n|\r?\n)host:[ \t]*([A-Za-z0-9._\-\[\]:]+)")
 _HOST_KEYS = ("host", "hostname", "targetHostname")
@@ -26,15 +27,6 @@ _REQUEST_LINE = re.compile(r"\b([A-Z]{3,10})[ \t]+(\S+)[ \t]+HTTP/\d")
 def _host_only(h: str) -> str:
     h = h.strip().lower()
     return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
-
-
-def allowed_hosts(target) -> set[str]:
-    if target.type == "host":
-        return {_host_only(target.value)}
-    if target.type == "url":
-        h = urlsplit(target.value).hostname
-        return {h.lower()} if h else set()
-    return set()  # path 대상에는 네트워크 트래픽 증거를 연결하지 않는다
 
 
 def split_items(text: str) -> list:
@@ -130,18 +122,17 @@ def scope_filter(output: ToolOutput, target) -> ToolOutput:
         payload = json.loads(output.data)
     except ValueError:
         raise ToolError("MCP 결과를 해석할 수 없어 범위 필터를 적용할 수 없음") from None
-    allowed = allowed_hosts(target)
     items = [it for c in payload.get("content", []) if c.get("type") == "text" for it in split_items(c.get("text", ""))]
     kept, out_of_scope, unknown = [], 0, 0
     for it in items:
         hosts = request_hosts(it)
         if not hosts:
             unknown += 1
-        elif hosts <= allowed:
+        elif all(host_matches(h, target) for h in hosts):  # N: 와일드카드·CIDR 대상도 정책과 같은 판정
             kept.append(it)
         else:
             out_of_scope += 1
-    stats = {"allowed_hosts": sorted(allowed), "received": len(items), "kept": len(kept),
+    stats = {"allowed_hosts": [target.value], "received": len(items), "kept": len(kept),
              "dropped_out_of_scope": out_of_scope, "dropped_unknown_host": unknown}
     data = json.dumps({"isError": bool(payload.get("isError")), "scope_filter": stats, "items": kept},
                       ensure_ascii=False, indent=1).encode("utf-8")

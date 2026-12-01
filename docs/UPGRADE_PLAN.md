@@ -1494,3 +1494,29 @@ Planner 가 매 라운드 이 실행에서 허용되지 않은 `mcp:burp/send_ht
 | MD1 | finding 위험도(상/중/하·CVSS) | G-S(D7)로 개념 제거. `findings.severity` 는 읽기 전용 과거 값, `audit/pentest_report.py` 에도 위험도 칸 없음 | **D7 유지** — 도입하지 않음 |
 | MD2 | 공식 체크리스트(KISA 주요정보통신기반시설 등) | 6개 항목 샘플(`sample-local-config`)만 탑재. 공식 항목은 원본 문서에서만 가져올 수 있음 | **건너뜀** — CLAUDE.md §13(체크리스트 모드 추후) 그대로. 원본 문서가 준비되면 기존 importer 로 |
 | MD3 | 보고서 템플릿 | 결과보고서는 회사 템플릿(`templates/word/웹 모의해킹 결과보고서 탬플릿_*.docx` + 보안권고안)이 있어야만 생성. 이 PC 에 없음 | **나중에** — 내장 기본 템플릿·회사 템플릿 작업 모두 보류 |
+
+---
+
+## N. 범위 모델 확장 — CIDR·와일드카드 대상 (2026-12-01, 평가 4순위, ND1~ND4 확정, 구현 완료)
+
+**결정(2026-12-01)**: ND1 = 이번엔 **CIDR·와일드카드 대상만**(포트 제한·테스트 시간대·해석 IP 검증·대상별 요청 간격은 하지 않음),
+ND2 = `*.도메인` 은 도메인 자체(apex) 미포함, ND3 = 테스트 시간대 구분하지 않음, ND4 = 선호 없음 → 제안 기본값(cidr 대상은
+IP 리터럴만, 호스트 이름 거부).
+
+**구현** — 마이그레이션 없음(자산 kind 는 자유 문자열, cidr 대상은 자산 하나로 남고 작업 인자로 대역 안 개별 IP 를 씀).
+- `audit/policy.host_matches(host, target)` 하나로 범위 판정을 모았다: host(정확·`*.도메인` 은 어느 깊이 서브도메인이든, apex 제외),
+  url(그 URL 호스트), cidr(대역 안 IP 리터럴만, IPv4/IPv6). `check_host`·`check_url`·Burp 결과 필터(`adapters/burp.scope_filter`)·
+  기록 프록시(`proxy._in_scope`/`_asset_id_for_host`) 가 전부 이 함수를 쓴다(예전엔 네 곳이 각자 문자열을 그대로 비교했다).
+  리다이렉트 도착지 검사(`_check_landed_url`)와 세션 대상 검사(K)는 `check_url` 을 거치므로 자동으로 따라온다. 쓰이지 않게 된
+  `burp.allowed_hosts()` 는 삭제.
+- 설정 검증(`Policy` 생성 시): cidr 값은 `ipaddress.ip_network` 로 정규화, 와일드카드는 host 대상의 `*.도메인.최상위` 형태만
+  (`*.com`·중간 `*`·url 대상 와일드카드 거부). 스키마 대상 유형에 `cidr` 추가.
+- 함께 고친 잠재 결함: `policy.decide` 가 제외 목록이 있을 때 대상 값 자체를 이름 해석했는데, 범위 표현(`10.0.0.0/24`,
+  `*.example.com`)은 해석에 실패해 **모든 호출이 '해석 불가'로 막혔을 것** — 범위 표현 대상 값은 문자열 제외 검사만 하고, 실제
+  호스트는 인자 값으로 해석·검사한다.
+- LLM 쪽: 도구 메뉴 유형 판정(`scope_kinds_fit`)이 cidr 를 네트워크 대상으로 인정, planner 입력에 범위 표현 대상이 있으면
+  `TARGET_NOTES`(대역 안 개별 IP·구체 서브도메인을 쓰라) 추가, 자동 보강(enrich)은 `*` 값 건너뜀.
+- 웹 설정의 범위 편집기에 "IP 대역(CIDR)" 유형 추가(브라우저로 표시 확인 — 실제 scope.json 은 저장하지 않음).
+- 테스트 `test_scope_ranges.py` 10개(설정 검증, 와일드카드·CIDR·IPv6·기존 형태 회귀, check_host/url, 제외 목록이 있을 때 범위 대상
+  값 미해석 + 제외 IP 는 여전히 거부, Burp 필터, 프록시, 메뉴 판정). 전체 436 통과(실패 0), `tsc`·`npm run build` 통과.
+- 미확인: 실제 CIDR·와일드카드 대상으로 모델 실행은 하지 않음(이 PC 의 scope.json 은 localhost 하나).

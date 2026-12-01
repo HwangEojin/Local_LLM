@@ -148,7 +148,8 @@ SCOPE = {
             "items": {
                 "type": "object", "additionalProperties": False,
                 "required": ["target_id", "type", "value"],
-                "properties": {"target_id": _ID, "type": {"enum": ["path", "host", "url"]},
+                # N: cidr(IP 대역) 대상, host 값의 맨 앞 '*.'(서브도메인 와일드카드)는 audit.policy 가 검증
+                "properties": {"target_id": _ID, "type": {"enum": ["path", "host", "url", "cidr"]},
                                "value": _STR, "description": {"type": "string"},
                                "platform": _STR,
                                # 진단 ID 의 대상 약어(선택). 없으면 target_id 에서 자동으로 만든다.

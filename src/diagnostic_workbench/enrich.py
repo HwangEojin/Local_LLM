@@ -36,7 +36,7 @@ def enqueue(ctx) -> int:
     accepted = 0
     for asset in by_id.values():
         tool = _TOOL_BY_KIND.get(asset["kind"])
-        if tool is None or tool not in ctx.registry:
+        if tool is None or tool not in ctx.registry or "*" in asset["value"]:  # N: '*.도메인' 은 이름 해석 대상이 아님
             continue
         args = {_ARG_BY_KIND[asset["kind"]]: asset["value"]}
         key = f"enrich:{asset['id']}:{tool}"

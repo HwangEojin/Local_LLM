@@ -25,17 +25,18 @@ from urllib.parse import urlsplit
 
 from audit import safe_http
 from audit.models import ToolOutput
+from audit.policy import host_matches
 
 from . import db, evidence, tls_ca
 
 
 def _in_scope(ctx, host: str) -> bool:
-    return any(t.value == host for t in ctx.targets.values())
+    return _asset_id_for_host(ctx, host) is not None
 
 
 def _asset_id_for_host(ctx, host: str):
-    for aid, t in ctx.targets.items():
-        if t.value == host:
+    for aid, t in ctx.targets.items():  # N: 와일드카드·CIDR 대상도 정책과 같은 판정(audit.policy.host_matches)
+        if host_matches(host, t):
             return aid
     return None
 

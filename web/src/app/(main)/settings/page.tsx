@@ -147,13 +147,14 @@ function ScopeSection() {
                     <select className={inputCls} value={t.type} onChange={(e) => setTarget(i, { type: e.target.value })}>
                       <option value="url">URL</option>
                       <option value="host">호스트</option>
+                      <option value="cidr">IP 대역(CIDR)</option>
                       <option value="path">경로</option>
                     </select>
                   </Field>
                 </div>
                 <div className="md:col-span-5">
                   <Field label="값">
-                    <input className={inputCls} value={t.value} onChange={(e) => setTarget(i, { value: e.target.value })} placeholder="https://example.test 또는 localhost 또는 C:\path" />
+                    <input className={inputCls} value={t.value} onChange={(e) => setTarget(i, { value: e.target.value })} placeholder="https://example.test · localhost · *.example.test · 10.0.0.0/24 · C:\path" />
                   </Field>
                 </div>
                 <div className="md:col-span-2">

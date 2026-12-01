@@ -84,11 +84,14 @@ def decide(ctx, tool: str, args, asset_id) -> Decision:
         clean = ctx.policy.authorize(spec, tool, args, target)
     except PolicyDenied as e:
         return Decision(DENY, str(e), raw)
-    for value in [target.value] + [clean[a] for a in spec.scope_args if a in clean]:
+    # N: 대상 값이 범위 표현(cidr, '*.도메인')이면 이름 해석 대상이 아니다 — 문자열 제외 검사만 하고, 실제 호스트는
+    # 인자 값으로 아래에서 해석·검사된다(예전 그대로 해석했다면 제외 목록이 있을 때 모든 호출이 '해석 불가'로 막혔다).
+    range_target = target.type == "cidr" or "*" in target.value
+    for i, value in enumerate([target.value] + [clean[a] for a in spec.scope_args if a in clean]):
         hit = _excluded(value, cfg.exclude)
         if hit:
             return Decision(DENY, f"제외 대상 '{hit}' 에 해당함: {value}", clean)
-        if cfg.exclude and target.type != "path":  # 이름은 범위 안이어도 해석된 주소가 차단 주소일 수 있다
+        if cfg.exclude and target.type != "path" and not (i == 0 and range_target):  # 이름은 범위 안이어도 해석된 주소가 차단 주소일 수 있다
             host = urlsplit(value).hostname if "://" in value else value
             try:
                 addrs = {a[4][0] for a in socket.getaddrinfo(host, None)}

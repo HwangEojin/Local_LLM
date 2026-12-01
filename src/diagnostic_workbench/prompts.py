@@ -90,7 +90,7 @@ def scope_kinds_fit(kinds, target_types) -> bool:
     """도구의 범위 검사 인자 종류가 이 실행의 대상 유형으로 판정 가능한가. path 인자는 path 대상에서만, host/url
     인자는 host·url 대상 어느 쪽에서도 판정된다(Policy.check_host/check_url 이 둘 다 받음)."""
     types = {t for t in target_types}  # 이 모듈은 set() 이라는 함수를 따로 정의하므로 내장 set 을 부르지 않는다
-    net = bool(types & {"host", "url"})
+    net = bool(types & {"host", "url", "cidr"})  # N: cidr 대상도 host/url 인자로 판정된다
     return all((k == "path" and "path" in types) or (k in ("host", "url") and net) for k in kinds)
 
 

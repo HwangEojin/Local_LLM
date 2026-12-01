@@ -1,6 +1,7 @@
 """정책 엔진: LLM과 독립적으로 동작한다. 실행 가능한 것을 결정하고 나머지는 모두 거부한다."""
 from __future__ import annotations
 
+import ipaddress
 import re
 from datetime import date
 from pathlib import Path
@@ -8,6 +9,40 @@ from urllib.parse import urlsplit
 
 from . import schemas
 from .models import ConfigError, PolicyDenied, Target, ToolSpec
+
+_WILDCARD = re.compile(r"^\*\.(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", re.I)
+
+
+def host_matches(host: str | None, target: Target) -> bool:
+    """호스트(이름 또는 IP 리터럴, 포트가 붙어 있으면 떼고)가 대상 범위 안인가(UPGRADE_PLAN.md N).
+
+    - host 대상: 정확한 이름. 값이 `*.도메인` 이면 그 서브도메인만(어느 깊이든) — 도메인 자체(apex)는 아니다(ND2).
+    - url 대상: 그 URL 의 호스트 이름과 정확히 같을 때.
+    - cidr 대상: 범위 안의 **IP 리터럴만**(ND4) — 호스트 이름은 해석 결과가 바뀌면 범위를 벗어날 수 있어 받지 않는다.
+    범위 판정이 필요한 모든 곳(정책 인자 검사, 리다이렉트 도착지, Burp 결과 필터, 기록 프록시)이 이 함수 하나를 쓴다.
+    """
+    h = (host or "").strip().lower().rstrip(".")
+    if h.startswith("[") and "]" in h:  # [::1]:8080
+        h = h[1:h.index("]")]
+    elif h.count(":") == 1:  # 이름:포트 (IPv6 는 콜론이 여럿이라 건드리지 않음)
+        h = h.split(":")[0]
+    if not h or "*" in h:
+        return False
+    if target.type == "cidr":
+        try:
+            return ipaddress.ip_address(h) in ipaddress.ip_network(target.value, strict=False)
+        except ValueError:
+            return False
+    if target.type == "host":
+        allowed = target.value.lower().rstrip(".")
+    elif target.type == "url":
+        allowed = (urlsplit(target.value).hostname or "").lower()
+    else:
+        return False
+    if allowed.startswith("*."):
+        base = allowed[2:]
+        return h.endswith("." + base)
+    return h == allowed
 
 _SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
@@ -71,6 +106,14 @@ class Policy:
                 value = str(p)
             elif t["type"] == "url" and urlsplit(value).scheme not in ("http", "https"):
                 raise ConfigError(f"url 대상은 http(s) 여야 함: {value}")
+            elif t["type"] == "cidr":
+                try:
+                    value = str(ipaddress.ip_network(value, strict=False))
+                except ValueError:
+                    raise ConfigError(f"cidr 대상 값이 IP 대역이 아님: {value}") from None
+            if "*" in value and not (t["type"] == "host" and _WILDCARD.match(value)):
+                # 와일드카드는 host 대상의 맨 앞 '*.' 한 번만, 그리고 '*.com' 처럼 최상위 도메인 하나만 남는 건 거부
+                raise ConfigError(f"와일드카드는 host 대상의 '*.도메인.최상위' 형태만 허용함: {value}")
             self.targets[t["target_id"]] = Target(t["target_id"], t["type"], value, t.get("platform"),
                                                   t.get("company") or "")
 
@@ -91,8 +134,7 @@ class Policy:
         return str(resolved)
 
     def check_host(self, value: str, target: Target) -> str:
-        allowed = target.value if target.type == "host" else urlsplit(target.value).hostname
-        if target.type == "path" or not allowed or value.strip().lower() != allowed.lower():
+        if not host_matches(value, target):
             raise PolicyDenied(f"호스트 '{value}' 은(는) 대상 {target.target_id} 의 범위 내 호스트가 아님")
         return value.strip()
 
@@ -100,8 +142,8 @@ class Policy:
         u = urlsplit(value)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise PolicyDenied(f"잘못된 url: {value}")
-        if target.type == "host":
-            ok = u.hostname.lower() == target.value.lower()
+        if target.type in ("host", "cidr"):
+            ok = host_matches(u.hostname, target)
         elif target.type == "url":
             t = urlsplit(target.value)
             ok = (u.scheme, u.netloc.lower()) == (t.scheme, t.netloc.lower()) and \
