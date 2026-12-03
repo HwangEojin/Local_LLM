@@ -1610,3 +1610,154 @@ IP 리터럴만, 호스트 이름 거부).
 
 평가 중 나온 다른 후속 후보(미착수): 작업 루프의 '거의 같은 요청' 반복 차단(헤더만 바꾼 같은 요청 — K 실측), 최초 정찰 프로브의
 read 전용 제한과 http.request(K 실측), 시간 기반·블라인드 신호(L), 실제 도구 설치 후 O 재검증, 60~80B 모델로 J·K 재검증.
+
+---
+
+## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, 미착수 — SD 결정 필요)
+
+사용자 요청(2026-12-03): "Reviewer 는 진단 모델과 다른 모델 1개가 심사, LLM 호출 상한 결함 수정 포함해서 에이전트 구조 변경
+계획서". CLAUDE.md §14 순서대로 현재 구조 → 다른 도구 비교 → 설계 → 결정 표 → 작업 순서를 먼저 남긴다. 코드 변경 없음.
+
+용어(이 섹션 전체): **역할(에이전트)** = 무슨 일을 하는가(프롬프트·응답 스키마·권한), **인스턴스** = 그 역할을 동시에
+실행하는 단위 수, **모델** = 인스턴스가 부르는 LLM. 병렬화 = 인스턴스, 새 기능 = 역할, 판단 품질·독립성 = 모델.
+
+**범위(사용자 확정 2026-12-03)**: S2-0 LLM 호출 상한 수정, S2-1 worker 발견 제안, S2-2 스킬 태그, S2-3 Coverage critic,
+S2-4·S2-5 가설 원장·역할 재편. **worker 인스턴스 병렬화(호스트 레인·호스트당 동시 수·응답 오류 급증 시 자동 감속)는
+이번 범위에서 제외** — 인스턴스는 지금처럼 1개 순차 실행을 유지한다(I4). 검토 시점이 오면 별도 섹션으로 다시 계획한다.
+
+### S0. 현재 구조 (코드로 확인함, HEAD `1d87628` 기준)
+
+| 항목 | 현재 | 위치 |
+|---|---|---|
+| 역할 | goals, planner, worker, analyst(체크리스트), reporter, verifier | `explore.AGENT_ROLES`, `runs.py` |
+| 인스턴스 | coordinator 가 worker 를 **1개 순차** 실행. 큐 점유는 이미 `FOR UPDATE SKIP LOCKED` | `coordinator.py`, `backlog.py:47` |
+| 발견 제안 주체 | **planner 응답 스키마에만** `findings`(최대 3). worker 단계 스키마는 `tool·args·rationale` 뿐 — 원문을 본 worker 는 발견을 제안 못 함 | `explore.py:68`, `worker.py:43` |
+| 교차 검증 | 실행당 `verifier_model` 1개, 같은 모델이면 거부. 표는 `finding_llm_votes`(추가 전용) | `explore.py:633~660`, `0030_llm_cross_check.sql` |
+| 표↔호출 연결 | `record_llm_vote` 가 "같은 실행·같은 모델의 마지막 model_calls 행"으로 이어 붙임 — **순차 실행 전제**(주석에 명시) | `worker.py:498` |
+| 스킬 | 역할에 걸린 활성 스킬을 **매 호출 전부** 붙임. 취약점 종류 구분 없음 | `prompts.skills_for`, `0017_agent_skills.sql` |
+| 가설 기억 | 없음. 노드 종류는 `goal·intent·fact·question·finding` | `0001_initial.sql:102` |
+| 종료 판단 | 큐가 비고 이벤트·하트비트 후에도 새 작업이 없으면 `NO_WORK` → 종료. 이 판단을 검토하는 주체 없음 | `coordinator.py` `_wait_for_wake` |
+| **LLM 호출 상한 (결함)** | `max_calls_per_run`(settings 기본 200)을 **실행의 모든 model_calls** 로 세서 넘으면 `LLMError`. 자율 탐색에도 걸려 §5 "자율 탐색 하드 리밋 없음"과 어긋남. 다단계 루프(J)는 단계마다 1호출이라 이 상한이 실질 종료 사유가 될 수 있음 | `local_model.py:108`, `explore.py:179` |
+| 기타 | 도구 예산 `max_tool_calls` 는 체크리스트 작업만(정상). `max_explorations` 는 설정·CLI 표시에만 있고 강제 코드 못 찾음(grep) | `worker.py:518`, `config.py:47`, `cli.py:285` |
+
+LLM 호출 목적(purpose) 중 체크리스트 전용은 `analyst` 하나다. 나머지(`explore`, `decompose_goal`, `bootstrap_probe`,
+`worker_decide`, `worker_step`, `llm_cross_check`, `report_polish`)는 자율 탐색·보고용이다.
+
+### S0-ref. 다른 도구의 구조 (확인 수준 표기)
+
+| 도구 | 구조 | 검증 | 안전 장치 | 확인 수준 |
+|---|---|---|---|---|
+| artex-global(`06b36d7`) | planner + **worker 여러 개 고루틴 동시 실행**. worker 는 의도 1개를 끝까지 하고 fact 를 기록, 새 방향은 만들지 않음. worker 도 `report_finding`(PoC 포함) 가능, 기록되면 planner 를 즉시 깨움 | LLM 프롬프트 규칙("실제로 재현한 것만") | 범위는 지시문 중심(평가 시 비판받음) | `agent/worker.go` 머리 주석·프롬프트 일부만 열람 |
+| XBOW | 지속 coordinator + **수명이 짧은 solver 수천 개**(공격 표면 일부 × 버그 종류 1개, 고정 단계 후 새 solver 로 교체 — 틀린 가정을 물려받지 않게) | **발견과 검증 분리, 검증은 결정론적**. 비파괴 검증을 통과한 것만 보고 | 모든 행동을 실행 전 safety checker 가 검사, 네트워크 수준 범위 강제, 작업별로 모델 라우팅 | 벤더 블로그·2차 요약(CodeAnt). 내부 구현 미확인 |
+| Xint(Theori) | 내부 구조 비공개 | "실제 환경에서 모든 발견 확인"(제품 페이지) | 인증 세션 기준 스캔, 허용/거부 목록, **초당 약 2요청 + 4xx/5xx 급증 시 자동 감속**, DML/DDL 차단, 타인 리소스는 읽기 전용, 즉시 중지 버튼 | 벤더 블로그. 구조 미확인 |
+
+### S1. 목표 구조
+
+| 역할 | 실행 주체 | 모델 | 권한 | 현재 대비 |
+|---|---|---|---|---|
+| Strategist | LLM | 에이전트 모델(생각 켬) | 공격 표면 분석 → 가설을 원장에 추가. 실행 권한 없음 | goals + planner 의 "넓게 보기" |
+| Dispatcher | **Python** | — | 원장 우선순위·호스트 레인 가용성으로 가설 배정 | planner 의 작업 선택을 코드로 |
+| Operator | LLM | 에이전트 모델(생각 끔, 온도 0) | 가설 1개를 다단계로 실행, 인용 증거로 **발견 제안·반박·결론 없음** 보고, 새 가설은 원장에만 | worker 확장 |
+| 결정론적 검증기 | **Python** | — | 규칙 신호(현행). 시간 기반·권한 행렬 재전송·OOB 대조는 목표 구조상의 자리만 표시 — 구현은 이 섹션 범위 밖(별도 항목) | 현행 유지 |
+| Reviewer | LLM | **검토 모델 1개(에이전트 모델과 다른 계열) — 사용자 확정** | LLM 발견마다 CONFIRMS/REFUTES/INSUFFICIENT | verifier 유지 |
+| Coverage critic | LLM | 검토 모델 | 종료 직전 커버리지 표 → 빠진 가설 제안(일반 제안과 같은 정책 경로) | 신규 |
+| Reporter / analyst | LLM | 검토 모델 | 문구·체크리스트 분석. 판정 관여 없음 | 유지 |
+
+모델은 2개(Mac Studio 권장안: DeepSeek-V4-Flash 4비트 + Qwen3.6-27B Q8 — 프로파일·설정 문서는 별도 커밋)를 계속 상주시키고 요청마다
+모델 이름으로 보낸다. 모델 교체 로딩 없음.
+
+### S2. 단계별 변경 (각 단계 독립 커밋·독립 측정)
+
+**S2-0. LLM 호출 상한 결함 수정** (선행 필수)
+- `OllamaClient` 의 상한 검사를 **체크리스트 목적(`analyst`) 호출에만** 적용한다(SD1). 셈도 그 목적만 센다
+  (`count_model_calls(run_id, purposes)`). 자율 탐색·검증·보고 호출은 벽시계 타임아웃·Kill Switch·취소로만 끝난다.
+- 설정 키 `max_calls_per_run` 은 그대로 두되 뜻을 "체크리스트 LLM 호출 상한"으로 문서화(README·settings 주석).
+- 상한 도달 시 지금처럼 `llm_error` 가 아니라 별도 감사 이벤트 `llm_budget_exhausted`(purpose 포함)를 남겨 종료 사유가
+  보이게 한다.
+- 테스트: 탐색 목적 호출 300회가 상한 200에 막히지 않음 / analyst 호출은 막힘 / 감사 이벤트 기록.
+- `max_explorations` 미강제 건: 강제할지 설정에서 지울지 SD2 로 정한다.
+
+**S2-1. Operator(worker) 발견 제안 권한**
+- `_WORKER_STEP_SCHEMA` 에 선택 항목 `finding`(`vuln_class`, `title`, `rationale`, `remediation`, `evidence_ids` 최소 1).
+- Python 검사: 인용 증거가 **이 작업의 STEP_LOG 에 있는 evidence_id** 인지. 아니면 버리고 감사 기록(H3 와 같은 원칙).
+- 기록은 기존 `provisional=True` 경로 → Reviewer → `promote_llm_proposed`. 결정론적 신호가 이미 잡은 지점이면 중복 제거로
+  합쳐짐(G1). planner 의 `findings` 경로는 SD3 에 따라 유지·축소.
+
+**S2-2. 가설별 스킬 선택**
+- 마이그레이션: `agent_skills.vuln_classes text[] DEFAULT '{}'` — 빈 배열 = 지금처럼 항상 붙음(하위 호환).
+- intent payload 에 선택 항목 `vuln_class`(signals 분류 + OTHER). 값이 있으면 그 종류 태그가 붙은 스킬 + 태그 없는 스킬만 주입.
+- `skill_usage` 집계는 그대로.
+
+**S2-3. Coverage critic**
+- `_wait_for_wake` 가 `NO_WORK` 를 내기 직전, 실행당 최대 SD4 회 검토 모델에 `reporting.coverage()` 표 + 시도 이력을 주고
+  planner 제안과 **같은 스키마**(최대 3)를 받는다 → `planner._admit`·정책 사전판정 그대로. 새 작업이 생기면 루프 계속,
+  없으면 종료. 감사 이벤트 `coverage_review`(제안 수·채택 수).
+- 실행 권한 없음, 범위 밖 대상 제안은 기존 범위 검사에서 걸러짐.
+
+**S2-4. 가설 원장**
+- 마이그레이션: `exploration_nodes.kind` 에 `hypothesis` 추가. payload: `vuln_class`, `statement`, `target_id`, `basis_fact_ids`.
+  state: `OPEN → TESTING → SUPPORTED | REFUTED | INCONCLUSIVE`.
+- 상태 전이는 Python 함수 하나로만: SUPPORTED/REFUTED 는 존재하는 fact·evidence id 인용 필수, 아니면 거부(§9 원칙 확장).
+  간선은 기존 `derived_from`·`supports`·`proves` 재사용(새 관계 없음).
+- 처음에는 planner 가 열린 가설을 컨텍스트로 **읽기만** 한다(구조 변경 없이 효과 측정).
+
+**S2-5. 역할 재편(Strategist + Dispatcher + Operator)**
+- 설정 `agent_layout: "classic" | "operator"`(SD6). classic = 현재 동작.
+- operator 모드: Strategist 가 가설 생성, Dispatcher 가 가설 1개 = 작업 1개로 배정, Operator 루프는 기존 `_continue_steps` 에
+  원장 갱신·발견 제안을 더한 것.
+- 정체 처리(SD5): "연속 K 단계 동안 새 증거·새 fact 가 없으면 가설을 INCONCLUSIVE 로 닫고, 필요하면 Dispatcher 가 **새
+  컨텍스트로** 다시 배정". 단계 수 상한이 아니라 진척 기준 종료(JD1 의 '상한 없음'과 양립). XBOW 의 "solver 교체" 착안.
+- 임대: 단계마다 갱신(현재와 동일), 생각 모드 호출로 길어지는 경우 대비 `lease_s` 기본값 재검토.
+- 프로파일 `think` 옵션(SD7) — 역할별로 생각 모드 켜고 끄기.
+
+### S-결정. 구현 전 사용자 확인 필요
+
+| ID | 질문 | 제안 기본값 |
+|---|---|---|
+| SD1 | LLM 호출 상한을 어디에 적용할지 | **체크리스트 목적 호출에만**. 자율 탐색은 벽시계·Kill Switch·취소로만 종료(§5) |
+| SD2 | `max_explorations`(강제 코드 없음) | 설정·표시에서 삭제(자율 탐색 하드 리밋 없음 원칙과 일치) |
+| SD3 | planner 의 `findings` 경로 | S2-1 측정 전까지 **유지**(둘 다 제안 가능, 중복은 G1 이 합침). 측정 후 축소 여부 재결정 |
+| SD4 | Coverage critic 호출 횟수 | 실행당 최대 2회(종료 판단 1회당 1회) |
+| SD5 | Operator 정체 기준 K | K=4 (연속 4단계 새 증거·fact 없음 → INCONCLUSIVE) |
+| SD6 | `agent_layout` 기본값 | `classic`. 벤치마크에서 operator 가 같은 모델 기준으로 나을 때만 기본값 변경 |
+| SD7 | 생각 모드 | Strategist·Critic 켬, Operator·Reviewer 끔(속도·형식 안정) |
+| SD8 | Reviewer 구성 | **검토 모델 1개, 에이전트 모델과 다른 계열 — 사용자 확정(2026-12-03)**. 다중 심사·투표는 하지 않음 |
+
+### S3. 가드레일 대조 (CLAUDE.md §8·§9)
+
+| 원칙 | 변경 후 |
+|---|---|
+| 모든 도구 호출 단일 정책 경로 | 유지. Operator·Strategist 제안·Critic 제안 모두 실행은 `policy.decide` 경유 |
+| LLM 은 신뢰 불가 계획 생성기 | Strategist·Critic·Operator 의 새 가설은 원장 기록일 뿐 실행 권한 없음 |
+| LLM 단독 확정 금지 | 유지. Operator 제안 → 다른 계열 Reviewer 동의 또는 규칙 신호, 최종은 사람 |
+| 증거 없는 결론 금지 | 가설 상태 전이·발견 제안 모두 실재 증거 id 를 Python 이 확인 |
+| 자율 탐색 하드 리밋 없음 | S2-0 으로 실제 일치. 종료는 벽시계·Kill Switch·취소·유효 작업 없음·진척 없음(가설 단위) |
+| 승인 불명확 시 거부 | 변경 없음 |
+
+### S4. 검증 계획
+
+- 단계마다 단위 테스트(목적별 상한, 증거 인용 검사, 스킬 태그 필터, critic 경로가 정책 사전판정을 거치는지, 원장 상태 전이 거부,
+  operator 레이아웃의 정체(K단계) 종료와 재배정).
+- 효과 측정: 같은 모델·같은 대상·같은 시간 예산으로 `classic` / `classic+S2-1~3` / `classic+S2-1~4` / `operator` 비교.
+  지표: 확정 발견 수, 오탐 수(사람 판정 기준), 커버리지(자산별 시도 비율), 종료 사유, 실행 시간, LLM 호출 수.
+  대상: 로컬 취약 앱 + 정제된 XBOW validation benchmark 부분집합(웹 20~30개).
+- **나빠지는 단계는 채택하지 않는다**(설정으로 끌 수 있게 만드는 이유).
+
+### S5. 작업 순서
+
+| 순서 | 작업 | 마이그레이션 |
+|---|---|---|
+| 0 | S2-0 LLM 상한 수정(+SD2) | — |
+| 1 | S2-1 Operator 발견 제안 | — |
+| 2 | S2-2 스킬 태그 | `agent_skills.vuln_classes` |
+| 3 | S2-3 Coverage critic | — |
+| 4 | 측정 1차(classic vs 1~3) | — |
+| 5 | S2-4 가설 원장(읽기 전용 반영) | `exploration_nodes.kind` 에 `hypothesis` |
+| 6 | S2-5 operator 레이아웃(+`think` 옵션) | — |
+| 7 | 측정 2차 | — |
+
+### S6. 미확인·제한
+
+- XBOW·Xint 구조는 벤더 공개 자료·2차 요약 기준. artex-global 은 worker 머리 주석·프롬프트 일부만 열람, 로컬 artex 미확인.
+- 측정 대상·벤치마크 하네스가 아직 없다(S4 의 선행 작업).
+- 에이전트 모델(DeepSeek-V4-Flash)의 Ollama 구조화 출력 안정성은 장비 도착 전 미검증.
