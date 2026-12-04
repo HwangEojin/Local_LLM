@@ -1761,3 +1761,55 @@ LLM 호출 목적(purpose) 중 체크리스트 전용은 `analyst` 하나다. �
 - XBOW·Xint 구조는 벤더 공개 자료·2차 요약 기준. artex-global 은 worker 머리 주석·프롬프트 일부만 열람, 로컬 artex 미확인.
 - 측정 대상·벤치마크 하네스가 아직 없다(S4 의 선행 작업).
 - 에이전트 모델(DeepSeek-V4-Flash)의 Ollama 구조화 출력 안정성은 장비 도착 전 미검증.
+
+---
+
+## T. Mac Studio 로컬 LLM 구성 (2026-12-04 기록, **추후 작업 예정** — 장비 도착 후 착수)
+
+대상 장비: Mac Studio M5 Ultra(36코어 CPU·80코어 GPU, 메모리 256GB, 대역폭 1.2TB/s), SSD 2TB. 2026-12-02 대화에서 구성안을
+설계하고 코드·설정 초안을 만들었으나, 장비가 없어 실제 검증을 못 했으므로 **저장소에는 반영하지 않고 계획으로만 남긴다**.
+착수 시 아래 내용을 다시 구현·검증한다.
+
+### T1. 권장 모델 배정 (구성 A)
+
+| 역할 | 모델 | 메모리(대략) |
+|---|---|---|
+| planner·goals·worker(섹션 S 의 Strategist·Operator) | DeepSeek-V4-Flash-0731 4비트 GGUF(`hf.co/unsloth/DeepSeek-V4-Flash-0731-GGUF:UD-Q4_K_XL`) | 약 165GB |
+| verifier(Reviewer)·analyst·reporter·Coverage critic | Qwen3.6-27B Q8(`qwen3.6:27b-q8_0`) — **다른 계열**(섹션 S SD8) | 약 30GB |
+
+- 두 모델 동시 상주(약 195GB), 요청마다 모델 이름으로 보내므로 교체 로딩 없음.
+- 구성 B(A 가 느리거나 구조화 출력이 불안정할 때): 역할을 뒤집어 작업은 Qwen, 검증은 DeepSeek.
+- 고르지 않음: GLM-5.2(753B, 256GB 에선 2비트만), Kimi K3(과대), Qwen3.7(가중치 비공개).
+- 주의: Ollama 공식 라이브러리의 `deepseek-v4-flash` 는 클라우드 태그뿐 — 로컬은 HF GGUF 를 받는다(GGUF 엔진, Ollama 0.31.1 이상).
+  이 모델은 환각률이 높다는 공개 평가가 있어 Reviewer 를 같은 모델로 두면 안 된다.
+
+### T2. 코드 변경 (초안 작성·단위 테스트까지 했으나 미커밋)
+
+| 변경 | 내용 |
+|---|---|
+| 프로파일 선택 옵션 | `llm_profiles.json`·`settings.json` `ollama` 블록에 `num_ctx`(≥512), `temperature`(0~2), `keep_alive`(`-1`·`0`·`30m` 등) 허용. 없으면 기존과 같은 요청(temperature 0). 지금은 `num_ctx` 를 보내지 않아 Ollama 기본 컨텍스트로 프롬프트 앞부분이 잘릴 수 있음 |
+| Ollama 클라우드 모델 차단 | `이름:cloud`, `이름:xxx-cloud` 태그는 로컬 주소로 불러도 프롬프트가 외부로 나감 → `external_api.enabled=false` 면 `ConfigError`. 루프백 주소 검사만으로는 막히지 않는 **가드레일 구멍** — 장비와 무관하게 먼저 넣을 가치가 있음 |
+| `think` 옵션 | 역할별 생각 모드 켜고 끄기(섹션 S SD7) — 미작성 |
+| 테스트 | 기본 요청 불변, 옵션 전달, 숫자 `keep_alive` 를 숫자로 전송, 클라우드 태그 판별·거부·허용, 스키마 검증 |
+
+### T3. 설정·설치
+
+- 프로파일 예시 4개: `ms-dsv4-agent`(num_ctx 65536, temp 0.2), `ms-dsv4-worker`(temp 0), `ms-qwen27-verify`, `ms-qwen27-fast`
+  (num_ctx 32768). `max_response_bytes` 1MB(생각 내용 포함 대비). 당시 `max_calls_per_run` 100000 은 상한 결함 우회였으나
+  **섹션 S2-0 이 구현되면 불필요**.
+- macOS: `sudo sysctl iogpu.wired_limit_mb=237568`(232GiB, 재부팅 시 초기화), Ollama 환경 변수 `OLLAMA_HOST=127.0.0.1:11434`,
+  `OLLAMA_MAX_LOADED_MODELS=2`, `OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_NUM_PARALLEL=1`(병렬화 범위 제외 — 섹션 S), `OLLAMA_CONTEXT_LENGTH=32768`,
+  `OLLAMA_FLASH_ATTENTION=1`. 설치 스크립트(`scripts/macstudio-llm-setup.sh`)와 안내 문서(`docs/MAC_STUDIO_LLM.md`)로 정리 예정.
+- 실행 예: `run create ... --llm-profile ms-dsv4-agent --agent-model planner=ms-dsv4-agent --agent-model goals=ms-dsv4-agent
+  --agent-model worker=ms-dsv4-worker --agent-model analyst=ms-qwen27-fast --agent-model reporter=ms-qwen27-fast --verifier ms-qwen27-verify`.
+
+### T4. 장비 도착 후 검증 절차
+
+1. `ollama ps` 에서 두 모델이 동시에 `100% GPU` 로 상주하는지, 메모리 압력 녹색인지.
+2. 프로파일별 구조화 출력 20회 → 스키마 실패율. 10% 초과면 구성 B.
+3. 로컬 취약 앱 1회 진단 → `model_calls.duration_ms`(교체 로딩 의심 구간 포함)·토큰 수·종료 사유.
+4. 같은 대상을 구성 A·B·기존 7B 로 비교(발견·오탐·커버리지) → T1 갱신.
+
+### T5. 순서
+
+섹션 S 의 S2-0(상한 수정) → T2 의 클라우드 모델 차단·프로파일 옵션(장비 불필요, 먼저 가능) → 장비 도착 → T3 설치 → T4 검증.
