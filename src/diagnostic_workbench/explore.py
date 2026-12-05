@@ -64,7 +64,9 @@ PROPOSALS = {
                        # 같은 응답의 이전 proposal 에 의존하면 그 0-based 인덱스. 여러 단계가 순서를 가져야
                        # 할 때(자격 증명 획득 → 그 자격 증명 사용 등) planner._admit 이 이미 보는 backlog_deps
                        # 로 선행 작업이 끝나야 다음이 풀리게 한다.
-                       "depends_on": {"type": "integer", "minimum": 0}},
+                       "depends_on": {"type": "integer", "minimum": 0},
+                       # S2-2: 이 작업이 겨냥하는 취약점 분류(선택). 있으면 그 분류용 스킬만 worker 프롬프트에 붙는다.
+                       "vuln_class": {"enum": [*signals.SIGNALS, "OTHER"]}},
     }}, "findings": {"type": "array", "maxItems": 3, "items": _FINDING_ITEM},
     # 도구로 풀 수 없고 사람만 답할 수 있는 막힘(자격 증명, 업무 맥락, 권한 밖 결정)이 있을 때만 쓴다.
     # target_id 는 선택(특정 자산에 관한 질문이면 적는다).
@@ -103,7 +105,8 @@ SYSTEM = (
     "If one proposal in this same reply must run only after another one in this reply succeeds (e.g. obtain "
     "credentials, then use them), set the later proposal's optional depends_on to the earlier one's 0-based index "
     "in this proposals list. Do not reference an index at or after its own position. Leave it out for independent "
-    "proposals (most of the time). "
+    "proposals (most of the time). If a proposal targets one specific vulnerability class, set its optional "
+    "vuln_class (enum) so the matching guidance is attached; leave it out for general reconnaissance. "
     "If, and only if, you are blocked by something no tool call can resolve — missing credentials, ambiguous "
     "business logic, a decision outside your authority — you may ask ONE question via the optional 'question' "
     "field instead of guessing. Do not ask about anything you could instead test with a proposal. Check QUESTIONS "

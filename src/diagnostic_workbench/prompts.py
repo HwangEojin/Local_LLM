@@ -11,7 +11,8 @@ from psycopg.types.json import Jsonb
 _SKILLS_MAX_CHARS = 6000  # 시스템 프롬프트가 요청 크기 한도(max_request_bytes)를 잡아먹지 않게 하는 상한
 
 
-def get(conn, name: str, default: str, role: str | None = None, run_id=None, profile_name: str | None = None) -> str:
+def get(conn, name: str, default: str, role: str | None = None, run_id=None, profile_name: str | None = None,
+        vuln_class: str | None = None) -> str:
     """프롬프트 본문. role 을 주면 그 역할에 붙은 활성 스킬을 뒤에 덧붙인다(스킬은 문구일 뿐 권한은 그대로).
 
     profile_name 을 주면(그 실행이 이 역할에 "이름 있는 프로파일"을 골랐을 때) 전역 agent_prompts 오버라이드
@@ -26,14 +27,16 @@ def get(conn, name: str, default: str, role: str | None = None, run_id=None, pro
     if text is None:
         row = conn.execute("SELECT text FROM agent_prompts WHERE name=%s", (name,)).fetchone()
         text = row["text"] if row else default
-    return text + skills_for(conn, role, run_id) if role else text
+    return text + skills_for(conn, role, run_id, vuln_class) if role else text
 
 
-def skills_for(conn, role: str, run_id=None) -> str:
+def skills_for(conn, role: str, run_id=None, vuln_class: str | None = None) -> str:
     """role 에 붙은 활성 스킬을 프롬프트 뒤에 덧붙일 문구로. run_id 를 주면 실제로 덧붙은 스킬을 skill_usage 에 센다
     (커밋은 호출자 몫 — 읽기 경로에서 호출자의 트랜잭션을 마음대로 커밋하지 않는다)."""
-    rows = conn.execute("SELECT name, instructions FROM agent_skills WHERE enabled AND %s = ANY(roles) ORDER BY name",
-                        (role,)).fetchall()
+    # S2-2: vuln_class 를 주면 그 분류 태그가 붙은 스킬 + 태그 없는 스킬만. 안 주면 태그와 무관하게 전부(기존 동작).
+    rows = conn.execute("SELECT name, instructions FROM agent_skills WHERE enabled AND %s = ANY(roles) "
+                        "AND (%s::text IS NULL OR cardinality(vuln_classes) = 0 OR %s = ANY(vuln_classes)) ORDER BY name",
+                        (role, vuln_class, vuln_class)).fetchall()
     parts, used, attached = [], 0, []
     for r in rows:
         item = f"### {r['name']}\n{r['instructions']}"

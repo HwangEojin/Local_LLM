@@ -908,7 +908,7 @@ def _worker_decide(ctx, it) -> tuple[str, dict]:
         "AND status NOT IN ('PENDING','READY','RUNNING')", (ctx.run["id"], it["asset_id"])).fetchall()
     intent = ctx.conn.execute(
         "SELECT payload->>'rationale' AS rationale, payload->>'expected_evidence' AS expected_evidence, "
-        "payload->>'retest_of_finding' AS retest_of_finding "
+        "payload->>'retest_of_finding' AS retest_of_finding, payload->>'vuln_class' AS vuln_class "
         "FROM exploration_nodes WHERE id=%s", (it["exploration_node_id"],)).fetchone()
     if intent and intent["retest_of_finding"]:  # 재검증은 원래 신호와 똑같은 호출을 다시 해야 의미가 있다 — 재판단 안 함
         return tool, args
@@ -923,7 +923,7 @@ def _worker_decide(ctx, it) -> tuple[str, dict]:
     try:
         llm = _llm_for(ctx, "worker")
         profile = (ctx.run.get("agent_profile_names") or {}).get("worker")
-        out = llm.structured_chat([{"role": "system", "content": prompts.get(ctx.conn, "worker_agent_system", _WORKER_AGENT_SYSTEM, "worker", ctx.run["id"], profile)},
+        out = llm.structured_chat([{"role": "system", "content": prompts.get(ctx.conn, "worker_agent_system", _WORKER_AGENT_SYSTEM, "worker", ctx.run["id"], profile, (intent or {}).get("vuln_class"))},
                                        {"role": "user", "content": text}], _WORKER_PICK_SCHEMA, "worker_decide")
     except LLMError as e:
         db.audit(ctx.conn, ctx.run["id"], "llm_error", {"purpose": "worker_decide", "error": str(e)})
@@ -1005,14 +1005,16 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
     tools_desc = {name: {"args_schema": s.args_schema} for name, s in candidates.items()}
     intent = conn.execute(
         "SELECT payload->>'rationale' AS rationale, payload->>'expected_evidence' AS expected_evidence, "
-        "payload->>'stop_condition' AS stop_condition FROM exploration_nodes WHERE id=%s",
+        "payload->>'stop_condition' AS stop_condition, payload->>'vuln_class' AS vuln_class "
+        "FROM exploration_nodes WHERE id=%s",
         (it["exploration_node_id"],)).fetchone()
     seen = {_call_key(s["tool"], s["args"]) for s in step_log}
     failures = 0 if step_log[-1]["success"] else 1
     step, any_ok, reason = len(step_log), False, None
     llm = _llm_for(ctx, "worker")
     profile = (ctx.run.get("agent_profile_names") or {}).get("worker")
-    system = prompts.get(conn, "worker_step_system", _WORKER_STEP_SYSTEM, "worker", ctx.run["id"], profile)
+    system = prompts.get(conn, "worker_step_system", _WORKER_STEP_SYSTEM, "worker", ctx.run["id"], profile,
+                         (intent or {}).get("vuln_class"))
     dump = lambda o: mask_secrets(json.dumps(o, ensure_ascii=False, default=str))  # noqa: E731
     while True:
         reason = _steps_stop_reason(ctx)

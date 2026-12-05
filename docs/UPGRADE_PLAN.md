@@ -1613,7 +1613,7 @@ read 전용 제한과 http.request(K 실측), 시간 기반·블라인드 신호
 
 ---
 
-## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0·S2-1 완료 — 이후 단계는 SD 결정 필요)
+## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0·S2-1·S2-2 완료 — 이후 단계는 SD 결정 필요)
 
 사용자 요청(2026-12-03): "Reviewer 는 진단 모델과 다른 모델 1개가 심사, LLM 호출 상한 결함 수정 포함해서 에이전트 구조 변경
 계획서". CLAUDE.md §14 순서대로 현재 구조 → 다른 도구 비교 → 설계 → 결정 표 → 작업 순서를 먼저 남긴다. 코드 변경 없음.
@@ -1640,6 +1640,14 @@ SD3 은 제안 기본값대로 **planner `findings` 경로 유지**(둘 다 제�
 - `worker._propose_finding` → `explore._report_llm_finding(role="worker")`: 인용 id 가 이 작업 STEP_LOG 의 `evidence_id` 부분집합이 아니면 `llm_finding_rejected` 감사 기록 후 버림. 통과하면 기존 경로(`LLM_PROPOSED/NEEDS_REVIEW` → 교차 검증 모델 있으면 검증 → 사람 판정). 제안자 모델은 worker 모델로 기록.
 - 단계 응답이 빈 tool(종료)과 함께 finding 을 내도 처리한다. 1단계(`worker_decide`)에는 finding 없음.
 - 검증: 신규 `test_worker_finding.py` 2건(실존 증거 인용 기록 / 미실존 id 거부+감사), 전체 448 통과. 실제 모델 실행으로는 미확인(finding 을 실제로 내는지·남발하는지는 측정 1차에서 본다).
+
+### S2-2 완료 기록 (2026-12-05)
+
+- 마이그레이션 `0033_skill_vuln_classes.sql`: `agent_skills.vuln_classes text[] NOT NULL DEFAULT '{}'`(적용됨, 기존 행 영향 없음 — 빈 배열 = 항상 붙음).
+- planner 제안 스키마에 선택 항목 `vuln_class`(signals 분류 + OTHER) 추가 → 의도(intent) payload 에 그대로 저장. worker 의 `worker_agent_system`·`worker_step_system` 프롬프트가 의도의 `vuln_class` 로 `prompts.skills_for(..., vuln_class)` 를 호출: 값이 있으면 그 태그 스킬 + 태그 없는 스킬만, 값이 없으면 전부(기존 동작).
+- 관리 API `PUT /admin/skills/{name}` 에 `vuln_classes`(알 수 없는 분류는 422)와 목록 응답 포함. 웹 UI 입력란과 SKILL.md 가져오기 frontmatter 는 **미구현**(API·DB 로만 설정 가능).
+- planner·analyst 등 다른 역할은 분류 정보가 없어 지금처럼 전부 붙는다.
+- 검증: 신규 `test_skill_vuln_class.py`(필터 3경우), 전체 449 통과. 실제 모델이 `vuln_class` 를 적절히 채우는지는 미확인.
 
 ### S0. 현재 구조 (코드로 확인함, HEAD `1d87628` 기준)
 

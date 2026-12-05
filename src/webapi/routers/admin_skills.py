@@ -8,7 +8,7 @@ import zipfile
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from audit import schemas
+from audit import schemas, signals
 from diagnostic_workbench import explore
 
 from ..deps import current_user, get_conn
@@ -22,6 +22,7 @@ class SkillBody(BaseModel):
     license: str = ""
     instructions: str
     roles: list[str] = []
+    vuln_classes: list[str] = []  # S2-2: 비면 분류와 무관하게 항상 붙음
     enabled: bool = True
     confirm: bool = False
 
@@ -31,7 +32,7 @@ class ConfirmBody(BaseModel):
 
 
 def _skill_rows(conn) -> list[dict]:
-    return conn.execute("SELECT name, description, license, source, instructions, roles, enabled, updated_by, "
+    return conn.execute("SELECT name, description, license, source, instructions, roles, vuln_classes, enabled, updated_by, "
                         "updated_at FROM agent_skills ORDER BY name").fetchall()
 
 
@@ -83,14 +84,17 @@ def put_skill(name: str, body: SkillBody, conn=Depends(get_conn), user: str = De
     bad = sorted(set(body.roles) - set(explore.AGENT_ROLES))
     if bad:
         raise HTTPException(422, f"알 수 없는 역할: {bad} (가능: {list(explore.AGENT_ROLES)})")
+    bad_vc = sorted(set(body.vuln_classes) - {*signals.SIGNALS, "OTHER"})
+    if bad_vc:
+        raise HTTPException(422, f"알 수 없는 취약점 분류: {bad_vc}")
     before = conn.execute("SELECT instructions, roles, enabled FROM agent_skills WHERE name=%s", (name,)).fetchone()
     conn.execute(
-        "INSERT INTO agent_skills (name, description, license, instructions, roles, enabled, source, updated_by) "
-        "VALUES (%s,%s,%s,%s,%s,%s,'manual',%s) ON CONFLICT (name) DO UPDATE SET description=EXCLUDED.description, "
-        "license=EXCLUDED.license, instructions=EXCLUDED.instructions, roles=EXCLUDED.roles, "
+        "INSERT INTO agent_skills (name, description, license, instructions, roles, vuln_classes, enabled, source, updated_by) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,'manual',%s) ON CONFLICT (name) DO UPDATE SET description=EXCLUDED.description, "
+        "license=EXCLUDED.license, instructions=EXCLUDED.instructions, roles=EXCLUDED.roles, vuln_classes=EXCLUDED.vuln_classes, "
         "enabled=EXCLUDED.enabled, updated_by=EXCLUDED.updated_by, updated_at=now()",
         (name, body.description.strip()[:300], body.license.strip()[:100], text, sorted(set(body.roles)),
-         body.enabled, f"web:{user}"))
+         sorted(set(body.vuln_classes)), body.enabled, f"web:{user}"))
     _audit(conn, user, "admin_skill_changed", {"skill": name, "before": dict(before) if before else None,
                                                 "after": {"instructions": text, "roles": sorted(set(body.roles)),
                                                           "enabled": body.enabled}})
