@@ -312,6 +312,7 @@ LLM_PROFILE = {
         "name": _ID, "kind": {"enum": ["ollama", "claude_cli"]},
         "base_url": {"type": "string", "minLength": 1}, "model": {"type": "string", "minLength": 1},
         "timeout_s": {"type": "integer", "minimum": 1}, "max_retries": {"type": "integer", "minimum": 0},
+        "think": {"type": "boolean"},  # S2-5: Ollama 생각 모드 켜기/끄기(없으면 모델 기본)
         "max_calls_per_run": {"type": "integer", "minimum": 1},
         "max_request_bytes": {"type": "integer", "minimum": 1}, "max_response_bytes": {"type": "integer", "minimum": 1},
     },

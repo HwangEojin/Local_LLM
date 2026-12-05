@@ -1613,7 +1613,7 @@ read 전용 제한과 http.request(K 실측), 시간 기반·블라인드 신호
 
 ---
 
-## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0~S2-4 완료 — 이후 단계는 SD 결정 필요)
+## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0~S2-5 부분 완료(Dispatcher 재배정 미구현) — 이후 단계는 SD 결정 필요)
 
 사용자 요청(2026-12-03): "Reviewer 는 진단 모델과 다른 모델 1개가 심사, LLM 호출 상한 결함 수정 포함해서 에이전트 구조 변경
 계획서". CLAUDE.md §14 순서대로 현재 구조 → 다른 도구 비교 → 설계 → 결정 표 → 작업 순서를 먼저 남긴다. 코드 변경 없음.
@@ -1665,6 +1665,18 @@ SD4 는 제안 기본값대로 **실행당 최대 2회**(`coordinator.COVERAGE_R
 - 연동: planner 제안에 `vuln_class` 가 있으면(S2-2) 수락 시 가설 자동 생성(Coverage critic 제안은 제외). worker 가 작업을 시작하면 TESTING, 끝나면 그 의도의 fact 증거를 인용한 발견이 있으면 SUPPORTED, 없으면 INCONCLUSIVE. **REFUTED 는 자동으로 내리지 않는다**(결정론적 반증 규칙 없음 — `transition` 으로 사람·검토 모델만).
 - planner 컨텍스트에 `HYPOTHESES`(최근 20개, 상태·분류·진술, 읽기 전용) 추가 — 구조 변경 없이 효과를 보기 위한 단계(계획 그대로).
 - 검증: 신규 `test_hypotheses.py` 2건(전이·증거 규칙 / 제안→가설→작업 정산), 전체 454 통과, 웹 `tsc` 오류 없음. 웹 UI 에 가설 표시는 없음. 실제 모델 효과는 측정 2차에서.
+
+### S2-5 부분 완료 기록 (2026-12-06)
+
+SD5(K=4)·SD6(기본 `classic`)·SD7(생각 모드는 프로파일 옵션)은 제안 기본값대로 진행했다.
+- 설정 `agent_layout`(`config/workbench.json`, `classic`|`operator`, 기본 classic = 지금 동작). 마이그레이션 없음.
+- operator 레이아웃의 동작 3가지:
+  1. **제안마다 `vuln_class` 필수**(`explore._proposals_schema`) — 제안 1개 = 가설 1개로 원장(S2-4)에 남는다. 스키마 사본을 쓰므로 classic 은 변경 없음.
+  2. **진척 기준 종료**(`worker.STAGNANT_STEPS=4`): 작업 안에서 이전 단계들과 내용(sha256)이 같은 응답만 연속 4단계 나오면 `stagnant` 로 작업을 닫는다. 단계 수 상한이 아니라 진척 기준이라 JD1(상한 없음)과 양립. 닫힌 작업의 가설은 S2-4 정산대로 INCONCLUSIVE.
+  3. 발견 제안(S2-1)·가설 상태 갱신(S2-4)은 그대로.
+- **생각 모드**: LLM 프로파일에 `think`(true/false) 옵션 추가(`schemas.LLM_PROFILE`, Ollama 요청의 `think` 로 전달, 없으면 모델 기본). 역할별로 다른 프로파일을 지정해 Strategist·Critic 켬 / Operator·Reviewer 끔을 구성한다. **구조화 출력(`format`)과 생각 모드가 DeepSeek-V4-Flash·Qwen3.6 에서 함께 안정적으로 동작하는지는 미확인**(장비 도착 후).
+- **미구현(계획 대비)**: ① Dispatcher 가 INCONCLUSIVE 가설을 새 컨텍스트로 다시 배정 — 지금은 다음 planner 라운드가 HYPOTHESES 를 보고 스스로 판단 ② 별도 Strategist/Dispatcher 코드 분리(현재 Strategist = planner 프롬프트, Dispatcher = 기존 백로그 우선순위) ③ `lease_s` 기본값 재검토 ④ 웹 UI 설정 항목.
+- 검증: 신규 `test_operator_layout.py` 6건(classic 은 정체로 안 끊김 / operator 4단계 정체 종료 / 새 응답이면 계속 / 스키마 필수 / think 전달·프로파일 스키마), 전체 460 통과. 실제 모델·벤치마크 비교(측정 2차)는 미수행 — 나빠지면 채택하지 않는다(S4).
 
 ### S0. 현재 구조 (코드로 확인함, HEAD `1d87628` 기준)
 

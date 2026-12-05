@@ -98,9 +98,11 @@ class OllamaClient:
             t0 = time.monotonic()
             request_text = json.dumps(messages, ensure_ascii=False)
             try:
-                resp = self._request("/api/chat", {"model": self.model, "messages": messages,
-                                                   "stream": False, "format": schema,
-                                                   "options": {"temperature": 0}})
+                body = {"model": self.model, "messages": messages, "stream": False, "format": schema,
+                        "options": {"temperature": 0}}
+                if "think" in self.cfg:  # S2-5: 프로파일이 정한 역할별 생각 모드(없으면 모델 기본값 그대로)
+                    body["think"] = bool(self.cfg["think"])
+                resp = self._request("/api/chat", body)
             except LLMError as e:
                 self._record(purpose, {}, t0, False, str(e), request_text)
                 raise

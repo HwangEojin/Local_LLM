@@ -464,6 +464,15 @@ CRITIC_NOTE = (
 )
 
 
+def _proposals_schema(ctx) -> dict:
+    """operator 레이아웃(S2-5)에서는 제안마다 겨냥하는 취약점 분류(vuln_class)가 필수 — 제안 1개 = 가설 1개."""
+    if getattr(ctx.cfg, "agent_layout", "classic") != "operator":
+        return PROPOSALS
+    item = PROPOSALS["properties"]["proposals"]["items"]
+    return {**PROPOSALS, "properties": {**PROPOSALS["properties"], "proposals": {
+        **PROPOSALS["properties"]["proposals"], "items": {**item, "required": [*item["required"], "vuln_class"]}}}}
+
+
 def _coverage_text(ctx) -> str:
     from . import reporting
     cov = reporting.coverage(ctx.conn, ctx.run["id"])
@@ -513,7 +522,7 @@ def propose(ctx, critic: bool = False) -> int:
         profile = (ctx.run.get("agent_profile_names") or {}).get("planner")
         system = prompts.get(conn, "explore_system", SYSTEM, "planner", run_id, profile) + (CRITIC_NOTE if critic else "")
         out = llm.structured_chat([{"role": "system", "content": system}, {"role": "user", "content": text}],
-                                  PROPOSALS, "coverage_review" if critic else "explore")
+                                  _proposals_schema(ctx), "coverage_review" if critic else "explore")
     except LLMError as e:  # 실패를 남기고 결정론적 작업은 계속한다
         db.audit(conn, run_id, "llm_error", {"purpose": "coverage_review" if critic else "explore", "error": str(e)})
         return 0

@@ -990,6 +990,9 @@ def _propose_finding(ctx, it, fnd: dict, step_log: list) -> None:
                                 role="worker")
 
 
+STAGNANT_STEPS = 4  # S2-5 SD5: operator 레이아웃에서 연속으로 새 응답이 없는 단계 수 → 작업 종료(INCONCLUSIVE)
+
+
 def _continue_steps(ctx, it, wr, step_log: list) -> bool:
     """같은 의도·같은 자산 안에서 Worker LLM 이 다음 단계를 하나씩 골라 이어 간다(UPGRADE_PLAN.md J).
 
@@ -1009,6 +1012,11 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
         "FROM exploration_nodes WHERE id=%s",
         (it["exploration_node_id"],)).fetchone()
     seen = {_call_key(s["tool"], s["args"]) for s in step_log}
+    operator = ctx.cfg.agent_layout == "operator"  # S2-5: 진척 기준 종료
+    seen_hashes = {r["sha256"] for r in conn.execute(
+        "SELECT sha256 FROM evidence WHERE id = ANY(%s::uuid[])",
+        ([s["evidence_id"] for s in step_log if s.get("evidence_id")],))} if operator else set()
+    stagnant = 0
     failures = 0 if step_log[-1]["success"] else 1
     step, any_ok, reason = len(step_log), False, None
     llm = _llm_for(ctx, "worker")
@@ -1057,6 +1065,13 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
                          "evidence_id": str(eid), "excerpt": payload.get("excerpt"), "rationale": out["rationale"]})
         if res is not None:
             any_ok, failures = True, 0
+            if operator:  # 새 응답(내용이 이전 단계들과 다름)이 없는 단계가 K번 연속이면 이 작업을 닫는다
+                sha = conn.execute("SELECT sha256 FROM evidence WHERE id=%s", (eid,)).fetchone()["sha256"]
+                stagnant = 0 if sha not in seen_hashes else stagnant + 1
+                seen_hashes.add(sha)
+                if stagnant >= STAGNANT_STEPS:
+                    reason = "stagnant"
+                    break
             continue
         if _step_status(ctx, it, step) == "SKIPPED":  # 정책이 ALLOW 가 아님 — 이 작업 안에서는 풀 수 없다(JD4)
             reason = "policy"

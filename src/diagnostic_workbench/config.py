@@ -32,6 +32,8 @@ WORKBENCH = {
                                                  # DNS 조회/HTTP HEAD 를 자동으로 건다(enrich.py)
         # J(UPGRADE_PLAN.md): 탐색 작업 1건 안에서 Worker LLM 이 후속 단계를 이어가는 루프. 기본 켜짐(JD2).
         "multi_step_tasks": {"type": "boolean"},
+        # S2-5(UPGRADE_PLAN.md): classic = 지금 동작, operator = 제안마다 가설 필수 + 진척 없는 작업 종료(정체 K단계)
+        "agent_layout": {"enum": ["classic", "operator"]},
         # O(UPGRADE_PLAN.md): 외부 진단 도구 경로(없으면 PATH·data/tools 에서 찾고, 그래도 없으면 등록하지 않음)
         "sqlmap_path": {"type": "string", "minLength": 1}, "nuclei_path": {"type": "string", "minLength": 1},
         "ffuf_path": {"type": "string", "minLength": 1}, "interactsh_path": {"type": "string", "minLength": 1},
@@ -66,6 +68,7 @@ class Config:
     upstream_proxy: str | None = None  # H6: 진단 프록시의 업스트림 프록시(명시할 때만). 환경 변수는 안 따름
     multi_step_tasks: bool = True  # J: 탐색 작업 안의 후속 단계 루프(JD2 기본 켜짐, 단계 수 상한 없음 — JD1)
     ext_tools: dict = None  # O: sqlmap_path/nuclei_path/ffuf_path/interactsh_path/wordlists_dir/interactsh_server
+    agent_layout: str = "classic"  # S2-5: classic | operator
 
     @property
     def stop_file(self) -> Path:  # 전체 중지 스위치: 이 파일이 있으면 모든 도구 호출을 거부한다
@@ -106,7 +109,7 @@ def load(home: str | None) -> Config:
                   wb.get("min_call_interval_ms", 0), wb.get("nmap_path"), wb.get("testssl_path"),
                   wb.get("enrich_enabled", False), audit_config.load_intercept_rules(root),
                   wb.get("upstream_proxy"), wb.get("multi_step_tasks", True),
-                  {k: wb[k] for k in _EXT_TOOL_KEYS if k in wb})
+                  {k: wb[k] for k in _EXT_TOOL_KEYS if k in wb}, wb.get("agent_layout", "classic"))
 
 
 def validate_budget(budget: dict) -> dict:
