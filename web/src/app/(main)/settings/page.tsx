@@ -276,7 +276,6 @@ function LimitsSection() {
           <NumField label="최대 작업 수" min={1} value={draft.budget.max_tasks} onChange={(n) => setBudget("max_tasks", n)} />
           <NumField label="최대 도구 호출 수 (체크리스트)" min={1} value={draft.budget.max_tool_calls} onChange={(n) => setBudget("max_tool_calls", n)} />
           <NumField label="최대 실행 시간 (초)" min={1} value={draft.budget.timeout_s} onChange={(n) => setBudget("timeout_s", n)} />
-          <NumField label="최대 탐색 횟수" value={draft.budget.max_explorations} onChange={(n) => setBudget("max_explorations", n)} />
           <NumField label="탐색 전용 도구 호출 수" min={1} value={draft.budget.max_tool_calls_exploration} onChange={(n) => setBudget("max_tool_calls_exploration", n)} />
         </div>
       </Card>
@@ -417,7 +416,6 @@ function LlmSection() {
             {dirty && <p className="mt-1 text-xs text-faint">테스트는 저장된 주소로 연결합니다(주소를 바꿨다면 먼저 저장하세요).</p>}
           </Field>
           <NumField label="응답 대기 시간 (초)" min={1} value={o.timeout_s} onChange={(n) => setO({ timeout_s: n })} />
-          <NumField label="진단당 최대 LLM 호출 수" min={1} value={o.max_calls_per_run} onChange={(n) => setO({ max_calls_per_run: n })} />
           <NumField label="최대 요청 크기 (바이트)" min={1} value={o.max_request_bytes} onChange={(n) => setO({ max_request_bytes: n })} />
           <NumField label="최대 응답 크기 (바이트)" min={1} value={o.max_response_bytes} onChange={(n) => setO({ max_response_bytes: n })} />
           <NumField label="재시도 횟수 (0~5)" value={o.max_retries} onChange={(n) => setO({ max_retries: n })} />

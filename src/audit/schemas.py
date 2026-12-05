@@ -97,14 +97,14 @@ SETTINGS = {
         "ollama": {
             "type": "object", "additionalProperties": False,
             "required": ["base_url", "model", "timeout_s", "max_request_bytes",
-                         "max_response_bytes", "max_calls_per_run", "max_retries"],
+                         "max_response_bytes", "max_retries"],
             "properties": {
                 "base_url": {"type": "string", "pattern": r"^https?://"},
                 "model": _STR,
                 "timeout_s": _POS_INT,
                 "max_request_bytes": _POS_INT,
                 "max_response_bytes": _POS_INT,
-                "max_calls_per_run": _POS_INT,
+                "max_calls_per_run": _POS_INT,  # 폐기(S2-0): 읽기만 하고 무시 — 기존 settings.json 호환용
                 "max_retries": {"type": "integer", "minimum": 0, "maximum": 5},
             },
         },

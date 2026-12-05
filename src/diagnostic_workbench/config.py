@@ -44,7 +44,7 @@ WORKBENCH = {
     },
 }
 _EXT_TOOL_KEYS = ("sqlmap_path", "nuclei_path", "ffuf_path", "interactsh_path", "wordlists_dir", "interactsh_server")
-DEFAULT_BUDGET = {"max_tasks": 2000, "max_tool_calls": 500, "timeout_s": 3600, "max_explorations": 3,
+DEFAULT_BUDGET = {"max_tasks": 2000, "max_tool_calls": 500, "timeout_s": 3600,
                   "max_tool_calls_exploration": 50}
 
 

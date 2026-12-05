@@ -79,7 +79,6 @@ function NewRunForm() {
   const [goal, setGoal] = useState("");
   const [tools, setTools] = useState<string[]>([]);
   const [maxTasks, setMaxTasks] = useState("");
-  const [maxExplorations, setMaxExplorations] = useState("");
 
   useEffect(() => {
     api.get<Environment>("/api/environment").then(setEnv).catch((e) => setError(e.message));
@@ -105,7 +104,6 @@ function NewRunForm() {
         if (Array.isArray(r.allowed_tools)) setTools(r.allowed_tools as string[]);
         const b = (r.budget ?? {}) as Record<string, number>;
         if (b.max_tasks) setMaxTasks(String(b.max_tasks));
-        if (b.max_explorations != null) setMaxExplorations(String(b.max_explorations));
         setCloneNote(`${r.run_code} 의 설정을 불러왔습니다. 필요한 부분만 바꿔서 시작하세요.`);
       })
       .catch((e) => setError(`복제할 진단을 불러오지 못했습니다: ${e.message}`));
@@ -157,7 +155,6 @@ function NewRunForm() {
         goal: goal.trim() || null,
         tools: tools.length ? tools : null,
         max_tasks: toNum(maxTasks),
-        max_explorations: toNum(maxExplorations),
       });
       router.push(`/runs/${run.run_code}`);
     } catch (err) {
@@ -423,12 +420,6 @@ function NewRunForm() {
                         최대 작업 수
                       </label>
                       <input id="max-tasks" type="number" min={1} className={inputCls} value={maxTasks} onChange={(e) => setMaxTasks(e.target.value)} placeholder={defaults ? `기본 ${defaults.max_tasks}` : "기본값"} />
-                    </div>
-                    <div>
-                      <label htmlFor="max-expl" className={labelCls}>
-                        최대 탐색 횟수
-                      </label>
-                      <input id="max-expl" type="number" min={0} className={inputCls} value={maxExplorations} onChange={(e) => setMaxExplorations(e.target.value)} placeholder={defaults ? `기본 ${defaults.max_explorations}` : "기본값"} />
                     </div>
                   </div>
                   <fieldset>

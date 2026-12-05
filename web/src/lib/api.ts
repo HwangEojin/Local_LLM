@@ -381,7 +381,6 @@ export type WorkbenchSettings = {
     max_tasks: number;
     max_tool_calls: number;
     timeout_s: number;
-    max_explorations: number;
     max_tool_calls_exploration: number;
   };
   nmap_path: string | null;
@@ -395,7 +394,6 @@ export type LlmSettings = {
     timeout_s: number;
     max_request_bytes: number;
     max_response_bytes: number;
-    max_calls_per_run: number;
     max_retries: number;
   };
   limits: { max_tool_calls_per_run: number; run_timeout_s: number; max_evidence_bytes: number };

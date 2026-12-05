@@ -133,7 +133,6 @@ class CreateRunBody(BaseModel):
     tools: list[str] | None = None
     check_ids: list[str] | None = None
     max_tasks: int | None = None
-    max_explorations: int | None = None
     goal: str | None = None
     llm_provider: str = "ollama"
     llm_profile: str | None = None
@@ -147,8 +146,7 @@ def create_run(body: CreateRunBody, cfg=Depends(get_cfg), conn=Depends(get_conn)
     if not body.targets:
         raise HTTPException(422, "targets 는 1개 이상이어야 함")
     cid, ver = (body.checklist.split("@", 1) if body.checklist else (None, None))
-    budget_in = {k: v for k, v in (("max_tasks", body.max_tasks),
-                                   ("max_explorations", body.max_explorations)) if v is not None}
+    budget_in = {"max_tasks": body.max_tasks} if body.max_tasks is not None else {}
     try:
         from diagnostic_workbench import config as wb_config
         budget = wb_config.validate_budget(budget_in) if budget_in else None

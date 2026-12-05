@@ -452,7 +452,7 @@ def propose(ctx) -> int:
     """
     conn, run_id = ctx.conn, ctx.run["id"]
     # 자율 탐색의 호출 수에는 하드 리밋을 두지 않는다(CLAUDE.md §1/§5.4/§8) — 벽시계 타임아웃과
-    # "유효한 후속 작업 없음"만으로 끝낸다. max_explorations 는 더 이상 강제하지 않는다.
+    # "유효한 후속 작업 없음"만으로 끝낸다. (max_explorations 설정은 S2-0 에서 삭제됨).
     text, known, (latest_fact_id, latest_fact_target) = _context(ctx)
     bootstrap = not known and ctx.run["checklist_version_id"] is None
     if not known and not bootstrap:

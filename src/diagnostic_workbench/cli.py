@@ -282,7 +282,7 @@ def _status(conn, run):
     print(f"  도구 호출={n['tools']}/{run['budget']['max_tool_calls']}"
           f"(탐색 별도 {n['explore_tools']}/{run['budget'].get('max_tool_calls_exploration', '-')})  "
           f"증적={n['ev']}  발견 사항={n['findings']}  "
-          f"LLM 호출={n['llm']}  탐색={len(cov['explorations'])}/{run['budget']['max_explorations']}")
+          f"LLM 호출={n['llm']}  탐색={len(cov['explorations'])}")
     for b in cov["blocked"]:
         print(f"  차단: [{b['policy_class'] or '선행대기'}] {b['reason']} — {b['blocked_reason']}")
     open_items = sum(cov["verdicts"].get(v, 0) for v in ("NOT_RUN", "NEEDS_REVIEW", "INCONCLUSIVE"))
@@ -298,8 +298,7 @@ def cmd_run(args):
                   "(체크리스트 진단은 --checklist ID@VERSION 도 필요, 자율 탐색만 하려면 --llm 필요)", file=sys.stderr)
             return 2
         cid, ver = (args.checklist.partition("@")[0], args.checklist.partition("@")[2]) if args.checklist else (None, None)
-        budget = config.validate_budget({k: v for k, v in (("max_tasks", args.max_tasks),
-                                                           ("max_explorations", args.max_explorations)) if v is not None})
+        budget = config.validate_budget({"max_tasks": args.max_tasks} if args.max_tasks is not None else {})
         run = runs.create_run(conn, cfg, args.targets.split(","), args.operator, checklist_id=cid, version=ver,
                               check_ids=args.check_ids.split(",") if args.check_ids else None, use_llm=args.llm,
                               budget=budget, allowed_tools=args.tools.split(",") if args.tools else None,
@@ -806,7 +805,6 @@ def build_parser():
                                       "확정(--llm 과 함께만). 생략하면 현행처럼 단일 모델이 바로 확정. "
                                       "'ollama:<설치된 모델>' 또는 llm_profiles.json 프로파일 이름, planner 와 달라야 함")
     r.add_argument("--max-tasks", type=int)
-    r.add_argument("--max-explorations", type=int)
     b = sub.add_parser("backlog", help="작업 큐(TodoList) 조회")
     b.add_argument("run")
     b.add_argument("--status")

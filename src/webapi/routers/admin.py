@@ -154,7 +154,7 @@ def put_workbench(body: WorkbenchBody, cfg=Depends(get_cfg), conn=Depends(get_co
 
 
 # ── LLM·제한(settings.json) ──
-_OLLAMA_EDITABLE = ("model", "timeout_s", "max_request_bytes", "max_response_bytes", "max_calls_per_run",
+_OLLAMA_EDITABLE = ("model", "timeout_s", "max_request_bytes", "max_response_bytes",
                     "max_retries", "base_url")
 
 

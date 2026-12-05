@@ -95,8 +95,6 @@ class OllamaClient:
         retries = self.cfg["max_retries"]
         last = "no attempt"
         for _ in range(retries + 1):
-            if self.storage and self.storage.count_model_calls(self.run_id) >= self.cfg["max_calls_per_run"]:
-                raise LLMError("max_calls_per_run 한도에 도달함")
             t0 = time.monotonic()
             request_text = json.dumps(messages, ensure_ascii=False)
             try:

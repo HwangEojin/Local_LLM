@@ -34,7 +34,6 @@ class ClaudeCliClient:
     def __init__(self, cfg: dict, storage=None, run_id=None):
         self.model = cfg.get("model") or "claude-sonnet-4-5"
         self.timeout_s = cfg.get("timeout_s", 120)
-        self.max_calls_per_run = cfg.get("max_calls_per_run", 200)
         self.max_retries = cfg.get("max_retries", 2)
         self.storage = storage
         self.run_id = run_id
@@ -60,8 +59,6 @@ class ClaudeCliClient:
         retries = self.max_retries
         last = "no attempt"
         for _ in range(retries + 1):
-            if self.storage and self.storage.count_model_calls(self.run_id) >= self.max_calls_per_run:
-                raise LLMError("max_calls_per_run 한도에 도달함")
             t0 = time.monotonic()
             request_text = (f"[system]\n{system}\n\n" if system else "") + f"[user]\n{prompt}"
             try:
