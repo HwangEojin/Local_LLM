@@ -602,7 +602,7 @@ def answer_question(conn, run_id, question: dict, answer: str, operator: str) ->
     conn.commit()
 
 
-def _report_llm_finding(ctx, fnd: dict, assets: dict, known: set[str]) -> None:
+def _report_llm_finding(ctx, fnd: dict, assets: dict, known: set[str], role: str = "planner") -> None:
     """CLAUDE.md §1/§7/§9: LLM이 인용한 실존 증거만으로 finding 을 기록한다.
 
     인용 증거가 known(이번 입력에 실제로 있던 증거 id)의 부분집합이어야 한다 — proposal 의 인용 검증과
@@ -617,7 +617,7 @@ def _report_llm_finding(ctx, fnd: dict, assets: dict, known: set[str]) -> None:
                   "reason": "범위 밖 대상이거나 인용 증거가 실존을 확인할 수 없음"})
         return
     verifier_spec = ctx.run.get("verifier_model")
-    proposer_model = llm_for(ctx, "planner").model
+    proposer_model = llm_for(ctx, role).model
     fid, created = worker.create_llm_finding(conn, ctx.cfg, run_id, asset_id, title=fnd["title"],
                                              vuln_class=fnd["vuln_class"],
                                              rationale=mask_secrets(fnd["rationale"]), remediation=fnd["remediation"],

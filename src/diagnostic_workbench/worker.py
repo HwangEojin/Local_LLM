@@ -40,10 +40,21 @@ _WORKER_AGENT_SYSTEM = (
     "SUGGESTED. Reply with JSON only: {tool, args, rationale}. Write rationale in Korean."
 )
 # J(UPGRADE_PLAN.md): 탐색 작업 1건 안의 후속 단계. tool 이 빈 문자열이면 그 작업을 끝낸다.
+# S2-1: 원문을 직접 본 worker 가 발견을 제안할 수 있다(선택). 대상은 이 작업의 자산으로 고정이라 target_id 가 없다.
+_WORKER_FINDING = {
+    "type": "object", "additionalProperties": False,
+    "required": ["title", "vuln_class", "rationale", "remediation", "evidence_ids"],
+    "properties": {
+        "title": {"type": "string", "maxLength": 300},
+        "vuln_class": {"enum": [*signals.SIGNALS, "OTHER"]},
+        "rationale": {"type": "string", "maxLength": 2000}, "remediation": {"type": "string", "maxLength": 2000},
+        "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}},
+    },
+}
 _WORKER_STEP_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["tool", "args", "rationale"],
     "properties": {"tool": {"type": "string", "maxLength": 600}, "args": {"type": "object"},
-                   "rationale": {"type": "string", "maxLength": 600}},
+                   "rationale": {"type": "string", "maxLength": 600}, "finding": _WORKER_FINDING},
 }
 _WORKER_STEP_SYSTEM = (
     "You are continuing ONE exploration task for an authorized security audit, on a single TARGET. INTENT says why "
@@ -56,8 +67,12 @@ _WORKER_STEP_SYSTEM = (
     "intercept rules, kill switch) before it runs; if it needs human approval or is out of scope, the task stops "
     "there. Do not repeat a tool+args already in STEP_LOG. Set tool to an empty string (\"\") only when INTENT's "
     "stop_condition is met, its expected_evidence has been collected, or no tool in TOOLS can collect what is still "
-    "missing — other targets and unrelated ideas belong to the next planning round, not here. Reply with JSON only: "
-    "{tool, args, rationale}. Write rationale in Korean."
+    "missing — other targets and unrelated ideas belong to the next planning round, not here. If, and only if, "
+    "a response in STEP_LOG itself directly shows a real vulnerability on this TARGET, you may add the optional "
+    "'finding' {title, vuln_class, rationale, remediation, evidence_ids}; evidence_ids must be evidence_id values "
+    "from STEP_LOG, and vuln_class is only the kind (use OTHER if none fits). It is a proposal that another model "
+    "and a human still review. Do not report a suspicion — collect more evidence instead. Reply with JSON only: "
+    "{tool, args, rationale[, finding]}. Write rationale in Korean."
 )
 # 위 문구는 실제 qwen2.5:7b 로 기록된 요청을 재생해 고른 것(2026-11-21): 이전 문구는 기대 증거가 아직 없는데도
 # 5/5 멈췄고, 이 문구는 5/5 다음 단계를 골랐다. 이미 다 모은 상태에선 둘 다 1단계와 같은 호출을 다시 골라
@@ -965,6 +980,16 @@ def _steps_stop_reason(ctx) -> str | None:
     return None
 
 
+def _propose_finding(ctx, it, fnd: dict, step_log: list) -> None:
+    """S2-1: worker 가 낸 발견 제안. 인용 증거는 이 작업의 STEP_LOG 에 실제로 있는 evidence_id 여야 한다(아니면
+    버리고 감사 기록). 이후는 planner 제안과 같은 경로 — LLM_PROPOSED/NEEDS_REVIEW, 교차 검증 모델이 있으면 검증."""
+    from . import explore  # 순환 import 회피
+    target_id = f"{it['target'].type}:{it['target'].value}"
+    known = {s["evidence_id"] for s in step_log if s.get("evidence_id")}
+    explore._report_llm_finding(ctx, {**fnd, "target_id": target_id}, {target_id: it["asset_id"]}, known,
+                                role="worker")
+
+
 def _continue_steps(ctx, it, wr, step_log: list) -> bool:
     """같은 의도·같은 자산 안에서 Worker LLM 이 다음 단계를 하나씩 골라 이어 간다(UPGRADE_PLAN.md J).
 
@@ -1009,6 +1034,8 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
             db.audit(conn, ctx.run["id"], "llm_error", {"purpose": "worker_step", "error": str(e)})
             reason = "llm_error"
             break
+        if out.get("finding"):
+            _propose_finding(ctx, it, out["finding"], step_log)
         tool, args = out["tool"].strip(), out["args"]
         if not tool:
             reason = "done"

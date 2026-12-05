@@ -1613,7 +1613,7 @@ read 전용 제한과 http.request(K 실측), 시간 기반·블라인드 신호
 
 ---
 
-## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0 완료 — 이후 단계는 SD 결정 필요)
+## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0·S2-1 완료 — 이후 단계는 SD 결정 필요)
 
 사용자 요청(2026-12-03): "Reviewer 는 진단 모델과 다른 모델 1개가 심사, LLM 호출 상한 결함 수정 포함해서 에이전트 구조 변경
 계획서". CLAUDE.md §14 순서대로 현재 구조 → 다른 도구 비교 → 설계 → 결정 표 → 작업 순서를 먼저 남긴다. 코드 변경 없음.
@@ -1632,6 +1632,14 @@ S2-4·S2-5 가설 원장·역할 재편. **worker 인스턴스 병렬화(호스�
 - `max_calls_per_run`(settings.json)·`max_explorations`(예산)은 기본값·설정 화면·실행 생성 화면·CLI 옵션에서 삭제. 기존 설정 파일·저장된 실행 예산에 키가 남아 있어도 스키마가 받아 무시한다(호환용).
 - 감사 이벤트 `llm_budget_exhausted` 는 상한이 없어졌으므로 만들지 않는다.
 - 검증: 신규 `test_llm_no_call_cap.py`, 전체 446 테스트 통과(기존 445 + 1), 웹 `tsc --noEmit` 오류 없음. 실제 모델 실행으로는 미확인.
+
+### S2-1 완료 기록 (2026-12-05)
+
+SD3 은 제안 기본값대로 **planner `findings` 경로 유지**(둘 다 제안 가능, 중복은 G1 이 합침).
+- `worker._WORKER_STEP_SCHEMA` 에 선택 항목 `finding`(`title·vuln_class·rationale·remediation·evidence_ids`, target_id 없음 — 대상은 작업의 자산으로 고정). 시스템 프롬프트에 "STEP_LOG 응답이 직접 보여줄 때만, 의심은 증거를 더 모아라" 문구 추가.
+- `worker._propose_finding` → `explore._report_llm_finding(role="worker")`: 인용 id 가 이 작업 STEP_LOG 의 `evidence_id` 부분집합이 아니면 `llm_finding_rejected` 감사 기록 후 버림. 통과하면 기존 경로(`LLM_PROPOSED/NEEDS_REVIEW` → 교차 검증 모델 있으면 검증 → 사람 판정). 제안자 모델은 worker 모델로 기록.
+- 단계 응답이 빈 tool(종료)과 함께 finding 을 내도 처리한다. 1단계(`worker_decide`)에는 finding 없음.
+- 검증: 신규 `test_worker_finding.py` 2건(실존 증거 인용 기록 / 미실존 id 거부+감사), 전체 448 통과. 실제 모델 실행으로는 미확인(finding 을 실제로 내는지·남발하는지는 측정 1차에서 본다).
 
 ### S0. 현재 구조 (코드로 확인함, HEAD `1d87628` 기준)
 
