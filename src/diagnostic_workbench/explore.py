@@ -435,9 +435,9 @@ def _bootstrap_probes(ctx, base_text: str, assets: dict) -> tuple[set[str], str]
         if not tool:
             break
         asset_id, spec = assets.get(out["target_id"]), ctx.registry.get(tool)
-        if asset_id is None or spec is None or not spec.read_only:
+        if asset_id is None or spec is None or not worker.is_read_call(spec, out["args"]):
             log_entries.append({"tool": tool, "target_id": out["target_id"],
-                                "rejected": "범위 밖 대상이거나 read 전용 도구가 아님(bootstrap 프로브는 read 전용만 허용)"})
+                                "rejected": "범위 밖 대상이거나 읽기 전용 호출이 아님(bootstrap 프로브는 read 전용 도구와 http.request 의 GET/HEAD/OPTIONS 만 허용)"})
             continue
         it = {"id": None, "asset_id": asset_id, "kind": "exploration", "run_checklist_item_id": None,
               "target": ctx.targets[asset_id]}

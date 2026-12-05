@@ -969,6 +969,26 @@ def _call_key(tool, args) -> str:
     return json.dumps([tool, args], sort_keys=True, ensure_ascii=False, default=str)
 
 
+NEAR_REPEAT_MAX = 3  # 헤더만 다른 같은 요청을 한 작업 안에서 허용하는 횟수(헤더 변조 점검은 몇 번이면 충분)
+
+
+def _near_key(tool, args) -> str:
+    """http.request 는 헤더만 다른 호출을 같은 요청으로 본다(method·url·body·raw·session 이 같으면 같음).
+    그 밖의 도구는 인자 전체가 같을 때만 같다(= _call_key)."""
+    if tool != "http.request":
+        return _call_key(tool, args)
+    return _call_key(tool, {"method": str(args.get("method", "GET")).upper(), "url": args.get("url"),
+                            "body": args.get("body", ""), "raw": args.get("raw", ""), "session": args.get("session")})
+
+
+def is_read_call(spec, args) -> bool:
+    """읽기 전용 호출인가. 도구 자체가 read_only 이거나, http.request 의 GET/HEAD/OPTIONS(본문·raw 없음)."""
+    if spec.read_only:
+        return True
+    return (spec.name == "http.request" and not args.get("raw") and not args.get("body")
+            and str(args.get("method", "GET")).upper() in ("GET", "HEAD", "OPTIONS"))
+
+
 def _step_status(ctx, it, step_no) -> str | None:
     row = ctx.conn.execute("SELECT status FROM tool_invocations WHERE backlog_item_id=%s AND step_no=%s "
                            "ORDER BY started_at DESC LIMIT 1", (it["id"], step_no)).fetchone()
@@ -1018,6 +1038,10 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
         "FROM exploration_nodes WHERE id=%s",
         (it["exploration_node_id"],)).fetchone()
     seen = {_call_key(s["tool"], s["args"]) for s in step_log}
+    near: dict = {}
+    for s in step_log:
+        k = _near_key(s["tool"], s["args"])
+        near[k] = near.get(k, 0) + 1
     operator = ctx.cfg.agent_layout == "operator"  # S2-5: 진척 기준 종료
     seen_hashes = {r["sha256"] for r in conn.execute(
         "SELECT sha256 FROM evidence WHERE id = ANY(%s::uuid[])",
@@ -1067,6 +1091,11 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
         if key in seen:
             reason = "repeat"
             break
+        nk = _near_key(tool, args)
+        if near.get(nk, 0) >= NEAR_REPEAT_MAX:  # 헤더만 바꾼 같은 요청의 반복
+            reason = "near_repeat"
+            break
+        near[nk] = near.get(nk, 0) + 1
         seen.add(key)
         step += 1
         eid, res, payload = _explore_step(ctx, it, wr, step, tool, args)
