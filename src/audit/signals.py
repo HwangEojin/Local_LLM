@@ -392,6 +392,75 @@ def verify_cmdi(args: dict, body: bytes) -> SignalResult:
     return SignalResult(False, f"보낸 명령({', '.join(tried)})의 고유 출력이 응답에 없음")
 
 
+# ── 시간 기반(블라인드) 신호 ──────────────────────────────────────────────────────────────
+# 응답 내용이 아니라 응답 시간으로 본다. 요청에 든 지연 페이로드(SLEEP/pg_sleep/WAITFOR/sleep N)를 뽑고, 실제 응답
+# 시간이 그만큼 늘었는지를 같은 지점의 대조 응답과 비교한다(worker 가 기존 증거에서 찾음 — 추가 요청 없음).
+TIME_MAX_S = 15  # 이보다 긴 지연 페이로드는 정책이 실행을 거부한다(§8 자원 제한)
+
+
+def _waitfor_seconds(text: str) -> float:
+    parts = [float(p) for p in text.split(":")]
+    return sum(p * m for p, m in zip(reversed(parts), (1, 60, 3600)))
+
+
+_TIME_PATTERNS = (
+    ("SQLI", re.compile(r"\b(?:pg_)?sleep\s*\(\s*(\d+(?:\.\d+)?)\s*\)", re.I), float),
+    ("SQLI", re.compile(r"\bwaitfor\s+delay\s*'\s*(\d+(?::\d+){0,2})\s*'", re.I), _waitfor_seconds),
+    ("CMDI", re.compile(r"(?:[;&|`]|\$\()\s*sleep\s+(\d+(?:\.\d+)?)\b", re.I), float),
+)
+
+
+def _decoded(args: dict) -> list[str]:
+    return [urllib.parse.unquote_plus(v) for v in _flatten_strings(args)]
+
+
+def time_probe(args: dict) -> tuple[str, float] | None:
+    """(취약점 분류, 지연 초). 지연 페이로드가 없으면 None."""
+    for text in _decoded(args):
+        for vclass, pattern, to_s in _TIME_PATTERNS:
+            m = pattern.search(text)
+            if m:
+                return vclass, to_s(m.group(1))
+    return None
+
+
+def time_key(args: dict) -> str | None:
+    """지연 숫자만 같은 자리표시자로 바꾼 정규화 키 — 같은 주입 지점의 짝(다른 지연 값)인지 보는 용도."""
+    if time_probe(args) is None:
+        return None
+    out = []
+    for text in _decoded(args):
+        for _, pattern, _ in _TIME_PATTERNS:
+            text = pattern.sub(lambda m: m.group(0).replace(m.group(1), "N"), text)
+        out.append(text)
+    return json.dumps(out, ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class TimeSignal:
+    matched: bool
+    strong: bool  # True = 대조 응답까지 통과(규칙 확정), False = 대조가 없어 사람 검토
+    reason: str
+
+
+def verify_time_delay(delay_s: float, elapsed_s: float, controls: list[tuple[float, float]]) -> TimeSignal:
+    """controls: [(그 대조 요청의 지연 초(페이로드 없으면 0), 그 응답 시간 초)]. 지연 호출이 선언한 지연의 80% 이상
+    걸렸고, 모든 대조 대비 늘어난 시간이 (지연 차이)의 80% 이상일 때만 일치. 대조가 없으면 일치하되 strong=False."""
+    if elapsed_s < 0.8 * delay_s:
+        return TimeSignal(False, False, f"응답 시간 {elapsed_s:.1f}초가 선언한 지연 {delay_s:g}초에 못 미침")
+    for ref_delay, ctrl in controls:
+        gap = delay_s - ref_delay
+        if gap > 0 and elapsed_s - ctrl < 0.8 * gap:
+            return TimeSignal(False, False, f"대조 응답({ref_delay:g}초 지연 요청)도 {ctrl:.1f}초 걸려 지연이 페이로드 탓인지 "
+                                            f"알 수 없음(호출 {elapsed_s:.1f}초)")
+    if controls:
+        slowest = max(c for _, c in controls)
+        return TimeSignal(True, True, f"지연 {delay_s:g}초 페이로드 응답 {elapsed_s:.1f}초, 같은 지점 대조 응답 최대 "
+                                      f"{slowest:.1f}초 (시간 기반 신호 — 대조 {len(controls)}건 통과)")
+    return TimeSignal(True, False, f"지연 {delay_s:g}초 페이로드 응답 {elapsed_s:.1f}초 — 같은 지점의 대조 응답이 "
+                                   "없어 서버가 원래 느린 것과 구분하지 못함(사람 검토 필요)")
+
+
 SIGNALS = {"SQLI": verify_sqli, "XSS": verify_xss, "CSRF": verify_csrf, "SSRF": verify_ssrf,
           "SSTI": verify_ssti, "XXE": verify_xxe, "CMDI": verify_cmdi}
 REMEDIATION = {

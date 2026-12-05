@@ -42,6 +42,7 @@ export const VERIFICATION_LABEL: Record<string, string> = {
   LLM_PROPOSED: "AI 제안(검토 필요)", // L(LD1): 교차 검증 모델이 없으면 여기서 멈추고 사람이 판정
   REVIEWER_CONFIRMED: "사람 확인",
   RULE_CONFIRMED: "자동 신호(검토 필요)",
+  RULE_SUSPECTED: "자동 단서(대조 부족, 검토 필요)", // U: 시간 기반 신호에 대조 응답이 없을 때
 };
 
 // 자산 verification(G5-b, UPGRADE_PLAN.md) — Finding.verification 과는 다른 값 집합

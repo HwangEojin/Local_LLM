@@ -793,13 +793,15 @@ def _check_sqli_boolean_diff(ctx, it, evidence_id, args, data: bytes):
     return [evidence_id, sibling["id"]], outcome
 
 
-def _create_finding(ctx, it, fact_id, evidence_ids, vclass, outcome, args):
+def _create_finding(ctx, it, fact_id, evidence_ids, vclass, outcome, args, suspected=False):
+    """suspected=True 는 규칙이 단서를 잡았지만 확정 근거(대조)가 모자란 경우 — RULE_SUSPECTED/NEEDS_REVIEW 로 사람에게 보낸다."""
     def insert(conn):
         return conn.execute(
-            "INSERT INTO findings (run_id, asset_id, title, rationale, remediation, verification) "
-            "VALUES (%s,%s,%s,%s,%s,'RULE_CONFIRMED') RETURNING id",
+            "INSERT INTO findings (run_id, asset_id, title, rationale, remediation, verification, status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
             (ctx.run["id"], it["asset_id"], f"탐색 기반 발견: {vclass}", outcome.reason,
-             signals.REMEDIATION[vclass])).fetchone()["id"]
+             signals.REMEDIATION[vclass], "RULE_SUSPECTED" if suspected else "RULE_CONFIRMED",
+             "NEEDS_REVIEW" if suspected else "CANDIDATE")).fetchone()["id"]
 
     fid, _created = upsert_exploration_finding(ctx.conn, ctx.cfg, ctx.run["id"], it["asset_id"], vuln_class=vclass,
                                                args=args, evidence_kind="RULE", insert_fn=insert,
@@ -821,12 +823,102 @@ def _create_finding(ctx, it, fact_id, evidence_ids, vclass, outcome, args):
                      (fact_id, finding_node))
 
 
-def _promote_exploration_finding(ctx, it, fact_id, evidence_id, args, data: bytes):
+def _elapsed_s(conn, evidence_id) -> float | None:
+    r = conn.execute("SELECT EXTRACT(EPOCH FROM (ended_at - started_at)) AS s FROM tool_invocations "
+                     "WHERE evidence_id=%s ORDER BY started_at DESC LIMIT 1", (evidence_id,)).fetchone()
+    return float(r["s"]) if r and r["s"] is not None else None
+
+
+def _time_controls(ctx, asset_id, evidence_id, args, delay) -> list[tuple[float, float]]:
+    """같은 지점의 대조 응답 시간: 페이로드 없는 같은 메서드·경로 응답(지연 0), 또는 같은 지점의 더 짧은 지연 요청.
+    기존 증거에서만 찾는다(추가 요청 없음)."""
+    loc, key = fingerprint.locate(args), signals.time_key(args)
+    if loc is None:
+        return []
+    rows = ctx.conn.execute(
+        "SELECT e.args, EXTRACT(EPOCH FROM (ti.ended_at - ti.started_at)) AS secs FROM evidence e "
+        "JOIN tool_invocations ti ON ti.evidence_id = e.id WHERE e.run_id=%s AND e.asset_id=%s AND e.success "
+        "AND e.id <> %s AND ti.ended_at IS NOT NULL ORDER BY e.collected_at DESC LIMIT 100",
+        (ctx.run["id"], asset_id, evidence_id)).fetchall()
+    out = []
+    for r in rows:
+        other = fingerprint.locate(r["args"])
+        if other is None or (other["method"], other["path"]) != (loc["method"], loc["path"]):
+            continue
+        tp = signals.time_probe(r["args"])
+        if tp is None and signals.classify_payload(r["args"]) is None:
+            out.append((0.0, float(r["secs"])))
+        elif tp is not None and signals.time_key(r["args"]) == key and tp[1] < delay:
+            out.append((tp[1], float(r["secs"])))
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _check_time_delay(ctx, it, fact_id, evidence_id, args) -> bool:
+    """시간 기반 신호(UPGRADE_PLAN.md U). finding 을 만들었으면 True. 응답 시간은 tool_invocations 에서 읽는다."""
+    tp = signals.time_probe(args)
+    if tp is None:
+        return False
+    vclass, delay = tp
+    elapsed = _elapsed_s(ctx.conn, evidence_id)
+    if elapsed is None:
+        return False
+    controls = _time_controls(ctx, it["asset_id"], evidence_id, args, delay)
+    res = signals.verify_time_delay(delay, elapsed, controls)
+    db.audit(ctx.conn, ctx.run["id"], "exploration_signal_checked",
+             {"fact": str(fact_id), "vuln_class": vclass, "matched": res.matched, "strong": res.strong,
+              "reason": res.reason, "method": "time_delay"})
+    if not res.matched:
+        return False
+    _create_finding(ctx, it, fact_id, [evidence_id], vclass, signals.SignalResult(True, res.reason), args,
+                    suspected=not res.strong)
+    return True
+
+
+def _check_oob(ctx, it, fact_id, poll_evidence_id, data: bytes) -> bool:
+    """OOB 상관(UPGRADE_PLAN.md U): oob.poll 결과에 이 실행의 oob.new_payload 고유 토큰이 나타났고, 그 토큰을 인자로
+    보낸 요청 증거가 있으면 — 대상이 우리 콜백 주소로 접속했다는 결정론적 증거다(토큰은 우리만 알고 있다)."""
+    text = data.decode("utf-8", errors="replace").lower()
+    made = ctx.conn.execute("SELECT id, rel_path, sha256 FROM evidence WHERE run_id=%s AND tool='oob.new_payload' "
+                            "AND success", (ctx.run["id"],)).fetchall()
+    reqs = ctx.conn.execute(
+        "SELECT id, asset_id, args FROM evidence WHERE run_id=%s AND success AND tool NOT LIKE 'oob.%%' "
+        "ORDER BY collected_at DESC LIMIT 200", (ctx.run["id"],)).fetchall()
+    for m in made:
+        raw = evidence.read_bytes(m, ctx.cfg.evidence_dir)
+        try:
+            payload = json.loads(raw)["payload"].lower() if raw else None
+        except (ValueError, KeyError, TypeError):
+            payload = None
+        token = payload.split(".")[0] if payload else None
+        if not token or token not in text:
+            continue
+        sent = next((r for r in reqs if token in json.dumps(r["args"], ensure_ascii=False).lower()), None)
+        if sent is None:
+            continue
+        vclass = signals.classify_payload(sent["args"]) or "SSRF"
+        outcome = signals.SignalResult(True, f"고유 콜백 주소({payload})를 담아 보낸 요청 뒤에 그 주소로의 접속이 콜백 서버에 "
+                                             "기록됨(대역 외(OOB) 상관 — 서버가 외부로 요청을 보냄)")
+        db.audit(ctx.conn, ctx.run["id"], "exploration_signal_checked",
+                 {"fact": str(fact_id), "vuln_class": vclass, "matched": True, "reason": outcome.reason,
+                  "method": "oob_correlation"})
+        _create_finding(ctx, {**it, "asset_id": sent["asset_id"]}, fact_id, [sent["id"], poll_evidence_id, m["id"]],
+                        vclass, outcome, sent["args"])
+        return True
+    return False
+
+
+def _promote_exploration_finding(ctx, it, fact_id, evidence_id, args, data: bytes, tool: str = ""):
     """탐색 fact 가 특정 취약점 클래스의 검증 신호와 일치하면 RULE_CONFIRMED finding 으로 승격한다(CLAUDE.md §7B).
 
     LLM 의견이 아니라 audit.signals 의 결정론적 checker 로만 승격한다. 일치하지 않으면 사실로만 남는다 —
     체크리스트 판정은 바꾸지 않으며, 체크리스트 커버리지에 반영하려면 'trace tag' 로 사람이 따로 매핑해야 한다.
     """
+    if tool == "oob.poll" and _check_oob(ctx, it, fact_id, evidence_id, data):
+        return
+    if _check_time_delay(ctx, it, fact_id, evidence_id, args):
+        return
     diff = _check_sqli_boolean_diff(ctx, it, evidence_id, args, data)
     if diff is not None:
         evidence_ids, outcome = diff
@@ -960,7 +1052,7 @@ def _explore_step(ctx, it, wr, step_no, tool, args):
     ctx.conn.execute("INSERT INTO exploration_anchors (node_id, evidence_id) VALUES (%s,%s)", (fact, eid))
     ctx.conn.execute("INSERT INTO exploration_edges VALUES (%s,%s,'yields')", (it["exploration_node_id"], fact))
     if out is not None:
-        _promote_exploration_finding(ctx, it, fact, eid, args, out.data)
+        _promote_exploration_finding(ctx, it, fact, eid, args, out.data, tool)
     db.notify_change(ctx.conn, ctx.run["id"], "fact", fact)
     return eid, out, payload
 

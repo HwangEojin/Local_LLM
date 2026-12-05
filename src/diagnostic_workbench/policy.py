@@ -14,6 +14,7 @@ import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from audit import signals
 from audit.models import PolicyDenied
 
 ALLOW, ALLOW_WITH_APPROVAL = "ALLOW", "ALLOW_WITH_APPROVAL"
@@ -84,6 +85,9 @@ def decide(ctx, tool: str, args, asset_id) -> Decision:
         clean = ctx.policy.authorize(spec, tool, args, target)
     except PolicyDenied as e:
         return Decision(DENY, str(e), raw)
+    tp = signals.time_probe(clean)  # U: 지연 페이로드의 지연이 상한을 넘으면 실행하지 않는다(자원 제한)
+    if tp and tp[1] > signals.TIME_MAX_S:
+        return Decision(DENY, f"지연 페이로드의 지연({tp[1]:g}초)이 상한 {signals.TIME_MAX_S}초를 넘음", clean)
     # N: 대상 값이 범위 표현(cidr, '*.도메인')이면 이름 해석 대상이 아니다 — 문자열 제외 검사만 하고, 실제 호스트는
     # 인자 값으로 아래에서 해석·검사된다(예전 그대로 해석했다면 제외 목록이 있을 때 모든 호출이 '해석 불가'로 막혔다).
     range_target = target.type == "cidr" or "*" in target.value
