@@ -74,6 +74,12 @@ _WORKER_STEP_SYSTEM = (
     "and a human still review. Do not report a suspicion — collect more evidence instead. Reply with JSON only: "
     "{tool, args, rationale[, finding]}. Write rationale in Korean."
 )
+# S4: 측정용으로 finding 을 끈 변형(S2-1 이전 문구·스키마 그대로)
+_STEP_SCHEMA_NO_FINDING = {**_WORKER_STEP_SCHEMA, "properties": {k: v for k, v in _WORKER_STEP_SCHEMA["properties"].items()
+                                                                  if k != "finding"}}
+_STEP_SYSTEM_NO_FINDING = _WORKER_STEP_SYSTEM.replace(
+    _WORKER_STEP_SYSTEM[_WORKER_STEP_SYSTEM.index("If, and only if, "):_WORKER_STEP_SYSTEM.index("Reply with JSON only: ")],
+    "").replace("{tool, args, rationale[, finding]}", "{tool, args, rationale}")
 # 위 문구는 실제 qwen2.5:7b 로 기록된 요청을 재생해 고른 것(2026-11-21): 이전 문구는 기대 증거가 아직 없는데도
 # 5/5 멈췄고, 이 문구는 5/5 다음 단계를 골랐다. 이미 다 모은 상태에선 둘 다 1단계와 같은 호출을 다시 골라
 # Python 반복 차단(_call_key)으로 끝난다 — 종료를 모델 판단에만 맡기지 않는 이유.
@@ -1021,7 +1027,9 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
     step, any_ok, reason = len(step_log), False, None
     llm = _llm_for(ctx, "worker")
     profile = (ctx.run.get("agent_profile_names") or {}).get("worker")
-    system = prompts.get(conn, "worker_step_system", _WORKER_STEP_SYSTEM, "worker", ctx.run["id"], profile,
+    system = prompts.get(conn, "worker_step_system",
+                         _WORKER_STEP_SYSTEM if ctx.cfg.worker_findings else _STEP_SYSTEM_NO_FINDING, "worker",
+                         ctx.run["id"], profile,
                          (intent or {}).get("vuln_class"))
     dump = lambda o: mask_secrets(json.dumps(o, ensure_ascii=False, default=str))  # noqa: E731
     while True:
@@ -1039,12 +1047,13 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
         ])
         try:
             out = llm.structured_chat([{"role": "system", "content": system}, {"role": "user", "content": text}],
-                                      _WORKER_STEP_SCHEMA, "worker_step")
+                                      _WORKER_STEP_SCHEMA if ctx.cfg.worker_findings else _STEP_SCHEMA_NO_FINDING,
+                                      "worker_step")
         except LLMError as e:
             db.audit(conn, ctx.run["id"], "llm_error", {"purpose": "worker_step", "error": str(e)})
             reason = "llm_error"
             break
-        if out.get("finding"):
+        if out.get("finding") and ctx.cfg.worker_findings:
             _propose_finding(ctx, it, out["finding"], step_log)
         tool, args = out["tool"].strip(), out["args"]
         if not tool:

@@ -70,7 +70,7 @@ def _wait_for_wake(ctx, conn, run_id, cfg, name, deadline, log):
         time.sleep(_POLL_S)
 
 
-COVERAGE_REVIEWS_MAX = 2  # S2-3 SD4: 실행당 종료 직전 검토 횟수 상한(재개해도 감사 기록으로 센다)
+# S2-3 SD4: 실행당 종료 직전 검토 횟수 상한은 cfg.coverage_reviews_max(기본 2, 재개해도 감사 기록으로 센다)
 
 
 def _coverage_review(ctx, conn, run_id, cfg, name, log):
@@ -80,7 +80,7 @@ def _coverage_review(ctx, conn, run_id, cfg, name, log):
         return None
     done = conn.execute("SELECT count(*) AS n FROM audit_events WHERE run_id=%s AND event='coverage_review'",
                         (run_id,)).fetchone()["n"]
-    if done >= COVERAGE_REVIEWS_MAX:
+    if done >= cfg.coverage_reviews_max:
         return None
     log("  종료 직전 커버리지 검토 중...")
     if explore.propose(ctx, critic=True):

@@ -34,6 +34,9 @@ WORKBENCH = {
         "multi_step_tasks": {"type": "boolean"},
         # S2-5(UPGRADE_PLAN.md): classic = 지금 동작, operator = 제안마다 가설 필수 + 진척 없는 작업 종료(정체 K단계)
         "agent_layout": {"enum": ["classic", "operator"]},
+        # S4(측정): 에이전트 구조 변경(S2-1~S2-4)을 개별로 끄고 비교하기 위한 스위치. 기본값 = 전부 켜짐(현재 동작).
+        "coverage_reviews_max": {"type": "integer", "minimum": 0},
+        "worker_findings": {"type": "boolean"}, "hypotheses": {"type": "boolean"},
         # O(UPGRADE_PLAN.md): 외부 진단 도구 경로(없으면 PATH·data/tools 에서 찾고, 그래도 없으면 등록하지 않음)
         "sqlmap_path": {"type": "string", "minLength": 1}, "nuclei_path": {"type": "string", "minLength": 1},
         "ffuf_path": {"type": "string", "minLength": 1}, "interactsh_path": {"type": "string", "minLength": 1},
@@ -69,6 +72,9 @@ class Config:
     multi_step_tasks: bool = True  # J: 탐색 작업 안의 후속 단계 루프(JD2 기본 켜짐, 단계 수 상한 없음 — JD1)
     ext_tools: dict = None  # O: sqlmap_path/nuclei_path/ffuf_path/interactsh_path/wordlists_dir/interactsh_server
     agent_layout: str = "classic"  # S2-5: classic | operator
+    coverage_reviews_max: int = 2  # S2-3 SD4. 0 = Coverage critic 끔
+    worker_findings: bool = True   # S2-1. 끄면 worker 단계 스키마·프롬프트에서 finding 이 빠진다
+    hypotheses: bool = True        # S2-4. 끄면 가설 원장을 만들지도 planner 에 보이지도 않는다
 
     @property
     def stop_file(self) -> Path:  # 전체 중지 스위치: 이 파일이 있으면 모든 도구 호출을 거부한다
@@ -109,7 +115,8 @@ def load(home: str | None) -> Config:
                   wb.get("min_call_interval_ms", 0), wb.get("nmap_path"), wb.get("testssl_path"),
                   wb.get("enrich_enabled", False), audit_config.load_intercept_rules(root),
                   wb.get("upstream_proxy"), wb.get("multi_step_tasks", True),
-                  {k: wb[k] for k in _EXT_TOOL_KEYS if k in wb}, wb.get("agent_layout", "classic"))
+                  {k: wb[k] for k in _EXT_TOOL_KEYS if k in wb}, wb.get("agent_layout", "classic"),
+                  wb.get("coverage_reviews_max", 2), wb.get("worker_findings", True), wb.get("hypotheses", True))
 
 
 def validate_budget(budget: dict) -> dict:

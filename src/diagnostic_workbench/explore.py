@@ -399,7 +399,8 @@ def _context(ctx) -> tuple[str, set[str]]:
         "RESULTS (체크리스트 원래 근거 — FACTS/LATEST_FACT 가 없을 때만 기본으로 인용): " + dump(results),
         "ALREADY_TRIED: " + dump([t["payload"] for t in tried]),
         # S2-4: 지금까지 세운 가설과 상태(읽기 전용 — 같은 가설을 또 세우지 말고, INCONCLUSIVE 는 다른 방법을 고려)
-        "HYPOTHESES (state: OPEN/TESTING/SUPPORTED/REFUTED/INCONCLUSIVE; reference only): " + dump([dict(h) for h in hyps]),
+        *(["HYPOTHESES (state: OPEN/TESTING/SUPPORTED/REFUTED/INCONCLUSIVE; reference only): "
+           + dump([dict(h) for h in hyps])] if ctx.cfg.hypotheses else []),
         # outcome_class='blocked' 는 대상이 거부한 흔적(WAF/레이트리밋/캡차 등)이 보였던 호출이다(CLAUDE.md §6,
         # 2026-11 — 같은 도구·인자를 그대로 반복해도 또 막힐 뿐이라는 신호).
         "PAST_FAILURES (other runs, reference only; outcome='blocked' means the target likely rejected it — "
@@ -584,7 +585,7 @@ def propose(ctx, critic: bool = False) -> int:
                                 **({"origin_review": "coverage"} if critic else {})}))).fetchone()["id"]
         conn.execute("INSERT INTO exploration_edges VALUES (%s,%s,'spawns')", (goal, node))
         conn.execute("INSERT INTO exploration_anchors (node_id, asset_id) VALUES (%s,%s)", (node, asset_id))
-        if p.get("vuln_class") and not critic:  # S2-4: 특정 분류를 겨냥한 제안은 가설 원장에 남긴다(읽기 전용 반영)
+        if p.get("vuln_class") and not critic and ctx.cfg.hypotheses:  # S2-4: 특정 분류를 겨냥한 제안은 가설 원장에 남긴다(읽기 전용 반영)
             hypotheses.add(conn, run_id, vuln_class=p["vuln_class"], statement=mask_secrets(p["rationale"]),
                            asset_id=asset_id, intent_id=node, basis_evidence_ids=sorted(cited))
         for eid in sorted(cited):
