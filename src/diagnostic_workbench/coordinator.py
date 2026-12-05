@@ -62,9 +62,31 @@ def _wait_for_wake(ctx, conn, run_id, cfg, name, deadline, log):
             if item is not None:
                 return item, None
             if heartbeat_due:
+                item = _coverage_review(ctx, conn, run_id, cfg, name, log)
+                if item is not None:
+                    return item, None
                 return None, "NO_WORK"
             heartbeat_at, debounce_until = time.monotonic() + _HEARTBEAT_S, None  # 재계획했지만 아직 없음 — 계속 대기
         time.sleep(_POLL_S)
+
+
+COVERAGE_REVIEWS_MAX = 2  # S2-3 SD4: 실행당 종료 직전 검토 횟수 상한(재개해도 감사 기록으로 센다)
+
+
+def _coverage_review(ctx, conn, run_id, cfg, name, log):
+    """S2-3: NO_WORK 로 끝내기 직전, 검토 모델이 빠진 영역을 제안하게 한다. 제안은 일반 제안과 같은 사전 판정·정책
+    경로(explore.propose)를 거치고, 새 작업을 점유하면 그 작업을 돌려준다(없으면 None -> 종료)."""
+    if not ctx.llm:
+        return None
+    done = conn.execute("SELECT count(*) AS n FROM audit_events WHERE run_id=%s AND event='coverage_review'",
+                        (run_id,)).fetchone()["n"]
+    if done >= COVERAGE_REVIEWS_MAX:
+        return None
+    log("  종료 직전 커버리지 검토 중...")
+    if explore.propose(ctx, critic=True):
+        planner._admit(ctx)
+    conn.commit()
+    return backlog.claim(conn, run_id, name, cfg.lease_s)
 
 
 def _set_status(conn, run_id, status, reason=None, ended=False):
