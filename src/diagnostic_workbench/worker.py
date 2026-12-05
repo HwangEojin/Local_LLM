@@ -23,7 +23,7 @@ from audit.models import AuditError, PolicyDenied, ToolError, ToolOutput
 from audit.policy import mask_secrets, redact, secret_values
 from audit.verdict import decide, evaluate_rule
 
-from . import backlog, db, evidence, fingerprint, http_tool, notify, policy, prompts, tools
+from . import backlog, db, evidence, fingerprint, http_tool, hypotheses, notify, policy, prompts, tools
 
 _LEGACY_TO_DB = {"MANUAL_REVIEW": "NEEDS_REVIEW"}
 _WORKER_PICK_SCHEMA = {
@@ -1071,6 +1071,7 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
 
 
 def _run_exploration(ctx, it, wr) -> tuple[str, str | None]:
+    hypotheses.start_for_task(ctx.conn, ctx.run["id"], it["exploration_node_id"])  # S2-4
     tool, args = _worker_decide(ctx, it)
     eid, out, payload = _explore_step(ctx, it, wr, 1, tool, args)
     _resolve_retest(ctx, it, eid, args, out)
@@ -1084,6 +1085,7 @@ def _run_exploration(ctx, it, wr) -> tuple[str, str | None]:
         ok = _continue_steps(ctx, it, wr, step_log) or ok
     ctx.conn.execute("UPDATE exploration_nodes SET state=%s WHERE id=%s",
                      ("DONE" if ok else "FAILED", it["exploration_node_id"]))
+    hypotheses.settle_after_task(ctx.conn, ctx.run["id"], it["exploration_node_id"])  # S2-4
     return ("SUCCEEDED", None) if ok else ("FAILED", "도구 호출 실패 또는 정책 거부")
 
 

@@ -1613,7 +1613,7 @@ read 전용 제한과 http.request(K 실측), 시간 기반·블라인드 신호
 
 ---
 
-## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0~S2-3 완료 — 이후 단계는 SD 결정 필요)
+## S. 에이전트 구조 재편 — 역할 분담·검증 (2026-12-03 작성, S2-0~S2-4 완료 — 이후 단계는 SD 결정 필요)
 
 사용자 요청(2026-12-03): "Reviewer 는 진단 모델과 다른 모델 1개가 심사, LLM 호출 상한 결함 수정 포함해서 에이전트 구조 변경
 계획서". CLAUDE.md §14 순서대로 현재 구조 → 다른 도구 비교 → 설계 → 결정 표 → 작업 순서를 먼저 남긴다. 코드 변경 없음.
@@ -1657,6 +1657,14 @@ SD4 는 제안 기본값대로 **실행당 최대 2회**(`coordinator.COVERAGE_R
 - 감사 이벤트 `coverage_review`(제안 수·채택 수·거부 사유·모델). LLM 목적 이름은 `coverage_review`.
 - 검증: 신규 `test_coverage_critic.py` 3건(제안→작업·프롬프트 구성 / 증거 없으면 미호출 / 종료 직전 2회 상한), 전체 452 통과. 실제 모델로 critic 이 쓸모 있는 제안을 내는지는 미확인(측정 1차 대상).
 - 제한: 하트비트(600초) 대기 뒤에야 작동한다(NO_WORK 판정 시점 그대로).
+
+### S2-4 완료 기록 (2026-12-06)
+
+- 마이그레이션 `0034_hypothesis_nodes.sql`: `exploration_nodes.kind` CHECK 에 `hypothesis` 추가(적용됨, 기존 행 영향 없음). 간선 관계는 기존 `spawns` 재사용.
+- 새 모듈 `hypotheses.py`: `add`(OPEN 가설 + 자산 앵커 + 의도로 `spawns` 간선), `transition`(허용 전이 `OPEN→TESTING|INCONCLUSIVE`, `TESTING→SUPPORTED|REFUTED|INCONCLUSIVE`, `INCONCLUSIVE→TESTING` 만; SUPPORTED/REFUTED 는 이 실행에 실존하는 증거 id 인용 필수, 아니면 거부 + `hypothesis_transition_rejected` 감사; 전이 이력은 payload.history), `start_for_task`, `settle_after_task`.
+- 연동: planner 제안에 `vuln_class` 가 있으면(S2-2) 수락 시 가설 자동 생성(Coverage critic 제안은 제외). worker 가 작업을 시작하면 TESTING, 끝나면 그 의도의 fact 증거를 인용한 발견이 있으면 SUPPORTED, 없으면 INCONCLUSIVE. **REFUTED 는 자동으로 내리지 않는다**(결정론적 반증 규칙 없음 — `transition` 으로 사람·검토 모델만).
+- planner 컨텍스트에 `HYPOTHESES`(최근 20개, 상태·분류·진술, 읽기 전용) 추가 — 구조 변경 없이 효과를 보기 위한 단계(계획 그대로).
+- 검증: 신규 `test_hypotheses.py` 2건(전이·증거 규칙 / 제안→가설→작업 정산), 전체 454 통과, 웹 `tsc` 오류 없음. 웹 UI 에 가설 표시는 없음. 실제 모델 효과는 측정 2차에서.
 
 ### S0. 현재 구조 (코드로 확인함, HEAD `1d87628` 기준)
 

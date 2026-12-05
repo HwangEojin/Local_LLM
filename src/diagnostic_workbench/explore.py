@@ -20,7 +20,7 @@ from audit import config as audit_config, signals
 from audit.local_model import LLMError, OllamaClient
 from audit.policy import mask_secrets, redact
 
-from . import db, evidence, http_tool, notify, policy, prompts, traces, worker
+from . import db, evidence, http_tool, hypotheses, notify, policy, prompts, traces, worker
 
 PROMPT_VERSION = "explore-4"
 _STR = {"type": "string", "minLength": 1, "maxLength": 600}
@@ -375,6 +375,11 @@ def _context(ctx) -> tuple[str, set[str]]:
                          "ORDER BY created_at", (run_id,)).fetchall()
     questions = conn.execute("SELECT id, state, payload FROM exploration_nodes WHERE run_id=%s AND kind='question' "
                              "ORDER BY created_at DESC LIMIT 5", (run_id,)).fetchall()
+    hyps = conn.execute(
+        "SELECT n.state, n.payload->>'vuln_class' AS vuln_class, n.payload->>'statement' AS statement, "
+        "ra.target_id FROM exploration_nodes n JOIN exploration_anchors an ON an.node_id=n.id "
+        "JOIN run_assets ra ON ra.run_id=n.run_id AND ra.asset_id=an.asset_id "
+        "WHERE n.run_id=%s AND n.kind='hypothesis' ORDER BY n.created_at DESC LIMIT 20", (run_id,)).fetchall()
     dump = lambda o: mask_secrets(json.dumps(o, ensure_ascii=False, default=str))  # noqa: E731
     text = "\n".join([
         # 목표가 하나뿐이면(기존 동작) 글자 그대로, runs.create_run 이 분해했으면(2단계) 대상별 하위 목표 목록으로
@@ -393,6 +398,8 @@ def _context(ctx) -> tuple[str, set[str]]:
         "FACTS (most recent first, includes LATEST_FACT): " + dump(fact_entries),
         "RESULTS (체크리스트 원래 근거 — FACTS/LATEST_FACT 가 없을 때만 기본으로 인용): " + dump(results),
         "ALREADY_TRIED: " + dump([t["payload"] for t in tried]),
+        # S2-4: 지금까지 세운 가설과 상태(읽기 전용 — 같은 가설을 또 세우지 말고, INCONCLUSIVE 는 다른 방법을 고려)
+        "HYPOTHESES (state: OPEN/TESTING/SUPPORTED/REFUTED/INCONCLUSIVE; reference only): " + dump([dict(h) for h in hyps]),
         # outcome_class='blocked' 는 대상이 거부한 흔적(WAF/레이트리밋/캡차 등)이 보였던 호출이다(CLAUDE.md §6,
         # 2026-11 — 같은 도구·인자를 그대로 반복해도 또 막힐 뿐이라는 신호).
         "PAST_FAILURES (other runs, reference only; outcome='blocked' means the target likely rejected it — "
@@ -568,6 +575,9 @@ def propose(ctx, critic: bool = False) -> int:
                                 **({"origin_review": "coverage"} if critic else {})}))).fetchone()["id"]
         conn.execute("INSERT INTO exploration_edges VALUES (%s,%s,'spawns')", (goal, node))
         conn.execute("INSERT INTO exploration_anchors (node_id, asset_id) VALUES (%s,%s)", (node, asset_id))
+        if p.get("vuln_class") and not critic:  # S2-4: 특정 분류를 겨냥한 제안은 가설 원장에 남긴다(읽기 전용 반영)
+            hypotheses.add(conn, run_id, vuln_class=p["vuln_class"], statement=mask_secrets(p["rationale"]),
+                           asset_id=asset_id, intent_id=node, basis_evidence_ids=sorted(cited))
         for eid in sorted(cited):
             conn.execute("INSERT INTO exploration_anchors (node_id, evidence_id) VALUES (%s,%s)", (node, eid))
         conn.execute(  # 사실(fact)에서 파생된 의도는 그 사실과 연결한다
