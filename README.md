@@ -17,6 +17,12 @@ py -3.13 -m venv .venv
 .venv\Scripts\python -m pip install --no-deps -e .
 ```
 
+커밋 메시지 훅 활성화(클론마다 한 번, 메시지 형식 `YYYY-MM-DD: 설명` 강제 — CLAUDE.md §17):
+
+```powershell
+git config core.hooksPath .githooks
+```
+
 저장소에 없는 것(각자 준비): 공식 평가기준 원본과 변환된 체크리스트(`checklist/`), 회사 보고서 템플릿(`templates/word/*.docx`), `.env`, `config/*.local.json`, `data/`, `reports/`.
 
 ## 2. 설정

@@ -1,0 +1,33 @@
+#!/bin/sh
+# 공용 커밋 메시지 정책 (CLAUDE.md "커밋 메시지 규칙" 참고).
+# 저장소에 포함된 훅이므로 클론마다 한 번만 활성화한다:
+#   git config core.hooksPath .githooks
+#
+# 규칙
+# 1) 첫 줄은 "YYYY-MM-DD: 한 줄 설명"
+# 2) Co-Authored-By 등 첨부 트레일러 금지 (자동 삭제)
+# 3) 레퍼런스 프로젝트 이름(artex) 언급 금지 (거부)
+
+msg_file="$1"
+
+# 트레일러 자동 삭제 + 뒤쪽 빈 줄 정리
+grep -vi '^Co-Authored-By:' "$msg_file" > "$msg_file.tmp" && mv "$msg_file.tmp" "$msg_file"
+
+subject=$(sed -n '1p' "$msg_file")
+
+case "$subject" in
+    # merge/revert/fixup/squash 자동 메시지와 리베이스 중 메시지는 통과
+    "Merge "*|"Revert "*|"fixup! "*|"squash! "*|"#"*) ;;
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]": "?*) ;;
+    *)
+        echo "commit-msg: 첫 줄은 'YYYY-MM-DD: 설명' 형식이어야 합니다." >&2
+        echo "  현재: $subject" >&2
+        echo "  예시: $(date +%Y-%m-%d): 범위 판정 버그 수정(전체 테스트 통과)" >&2
+        exit 1
+        ;;
+esac
+
+if grep -qi 'artex' "$msg_file"; then
+    echo "commit-msg: 메시지에 'artex' 가 남아 있습니다 — 제거하고 다시 시도하세요." >&2
+    exit 1
+fi
