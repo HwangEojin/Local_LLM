@@ -1887,3 +1887,55 @@ LLM 호출 목적(purpose) 중 체크리스트 전용은 `analyst` 하나다. �
 ### T5. 순서
 
 섹션 S 의 S2-0(상한 수정) → T2 의 클라우드 모델 차단·프로파일 옵션(장비 불필요, 먼저 가능) → 장비 도착 → T3 설치 → T4 검증.
+
+## V. 에이전트 상태 캐릭터 에셋(민티) (2026-12-07 기록, **에셋만 커밋 — UI 연동 미착수**)
+
+웹 UI 에서 각 에이전트의 동작·상태를 픽셀 캐릭터 애니메이션으로 보여 주기 위한 에셋. 디자인 캔버스(claude.ai 디자인
+아티팩트 "에이전트 캐릭터 디자인 시안")에서 시안을 거쳐 확정했고, 산출물과 생성 스크립트를 저장소에 넣었다.
+
+### V1. 커밋한 것
+
+| 경로 | 내용 |
+|---|---|
+| `web/public/agents/minty/sprites/` | 에이전트×상태 46개 가로 스트립(512×512 × 16프레임, 8fps, 2초 반복, 투명 배경), 약 42MB |
+| `web/public/agents/minty/avatars/` | 정지 아바타 8개 + 기본 캐릭터(`base.png`), 512×512 |
+| `web/public/agents/minty/manifest.json` | 에이전트 → 상태 → `{sprite, label, source}`(`source` = 대응 코드 상태값) |
+| `tools/minty/` | 생성 스크립트(Python: numpy·Pillow·scipy)와 원본 에셋. 저장소 사본으로 worker 8개 상태를 다시 만들어 커밋본과 픽셀 단위 일치 확인 |
+
+### V2. 디자인 결정
+
+- 기본 캐릭터 외형(실루엣·외곽선·흰자·장갑)은 바꾸지 않는다. 에이전트별로 몸통·눈동자 색, 모자, 도구, 안경만 다르다.
+  Coordinator=기본 민트(소품 없음), Planner=라벤더+안경+종이, Explorer=피치+손전등, Worker=하늘+안전모+스패너,
+  Verifier=핑크+돋보기, Policy Engine=빨강+남색 눈동자+대칭 도끼눈, Evidence=풀색+카메라, Reporter=노랑+연필.
+- 움직임은 회전·확대·늘이기 없이 정수 픽셀 이동과 칸 단위 교체만 쓴다(디자인 깨짐 방지): 몸 상하 부유, 손이 늦게 따라오기,
+  흰자 안 눈동자 이동, 표정(졸린 눈·깜빡임·슬픈 눈·도끼눈·X 눈), 말풍선 아이콘(로딩 점·새로고침 회전·🚫·✕·✓·?·!).
+- 치맛자락 흔들림은 여러 방식(톱니 교체·밑단 슬라이드)을 시도했으나 부자연스러워 **제외**(원래 밑단 고정).
+- 완료 상태는 기본 표정 + ✓ 만(반짝임 없음). 승인 대기는 정면 응시.
+
+### V3. 에이전트별 상태 매핑 (manifest `source`)
+
+| 캐릭터 | 대응 코드 | 상태 |
+|---|---|---|
+| Coordinator | coordinator.py, `runs.status` | IDLE(CREATED·PAUSED·대기), PLANNING(재계획), DONE(COMPLETED), FAILED(FAILED), KILLED(CANCELLED·stop_file) |
+| Planner | LLM 역할 `planner` | IDLE, PLANNING, DONE, FAILED, KILLED |
+| Explorer | LLM 역할 `analyst`·`goals`, explore.py | IDLE, PLANNING, FINDING_CANDIDATE(findings CANDIDATE), DONE, FAILED, KILLED |
+| Worker | worker.py, `backlog_items` | IDLE(PENDING·READY), TOOL_CALL(RUNNING), AWAITING_APPROVAL(ALLOW_WITH_APPROVAL·NEEDS_SCOPE_CONFIRMATION), POLICY_BLOCKED(BLOCKED·DENY), RETRY(retry_item), DONE(SUCCEEDED), FAILED, KILLED |
+| Verifier | LLM 교차검증 `stage=verifier`, finding 검토 | IDLE, PLANNING(교차검증 중), AWAITING_APPROVAL(NEEDS_REVIEW), DONE(verdict 기록), FAILED(ERROR), KILLED |
+| Policy Engine | `policy.decide` | IDLE, DONE(ALLOW), AWAITING_APPROVAL, POLICY_BLOCKED(DENY), KILLED(stop_file) |
+| Evidence | evidence.py | IDLE, TOOL_CALL(저장 중), DONE(경로·SHA-256 기록), FAILED(verify 불일치), KILLED |
+| Reporter | LLM 역할 `reporter`, reporting.py | IDLE, PLANNING(초안 작성), AWAITING_APPROVAL(초안·승인 전), DONE, FAILED, KILLED |
+
+원칙: 애니메이션은 DB 에 기록된 실제 상태가 바뀔 때만 전환. FINDING_CANDIDATE 는 확정 취약점이 아니고 DONE 은 모든 영역 검증 완료가 아니다(§3·§9).
+
+### V4. 미확인·제한
+
+- **UI 연동은 하지 않았다** — 어느 화면(진단 상세·에이전트 설정 등)에 어떤 크기로 붙일지, 상태를 어떤 API·폴링/이벤트로 받을지 미정.
+- Explorer=`analyst`·`goals`, Verifier=교차검증 단계 대응과 각 상태의 정확한 전환 시점(예: "PLANNING" 을 `model_calls` 진행으로
+  볼지)은 테이블·함수 이름으로 추정한 것 — 함수 동작을 모두 읽어 확인하지 않음. LLM 호출 "진행 중"은 현재 DB 에 기록되지 않아
+  (`model_calls` 는 완료 후 기록) 별도 신호가 필요할 수 있다.
+- 스프라이트 용량이 커서(약 42MB) 화면에 쓰는 크기에 맞춘 축소본(256·128) 또는 WebP 변환을 연동 시 검토.
+- 브라우저별 재생·`prefers-reduced-motion` 대응은 연동 시 확인.
+
+### V5. 다음 단계
+
+V4 의 상태 신호 확정(특히 LLM 호출 진행 표시) → 진단 상세 화면에 에이전트 상태 패널(아바타 + 상태 스프라이트) 시안 → 연동·검증.

@@ -1,0 +1,280 @@
+{
+ "version": 7,
+ "frame_size": 512,
+ "frames": 16,
+ "fps": 8,
+ "loop": true,
+ "note": "애니메이션은 DB에 기록된 실제 상태가 바뀔 때만 전환한다. FINDING_CANDIDATE 는 확정 취약점이 아니고, DONE 은 모든 영역 검증 완료가 아니다. 상태 매핑 중 explorer=analyst/goals, verifier=교차검증 단계 대응은 추정(UPGRADE_PLAN 섹션 V 참고).",
+ "agents": {
+  "coordinator": {
+   "avatar": "avatars/coordinator.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/coordinator_idle.png",
+     "label": "대기",
+     "source": "runs.status CREATED·PAUSED 또는 이벤트 대기"
+    },
+    "PLANNING": {
+     "sprite": "sprites/coordinator_planning.png",
+     "label": "재계획 중",
+     "source": "coordinator 재계획(plan_and_log) 중"
+    },
+    "DONE": {
+     "sprite": "sprites/coordinator_done.png",
+     "label": "실행 완료",
+     "source": "runs.status COMPLETED"
+    },
+    "FAILED": {
+     "sprite": "sprites/coordinator_failed.png",
+     "label": "실행 실패",
+     "source": "runs.status FAILED"
+    },
+    "KILLED": {
+     "sprite": "sprites/coordinator_killed.png",
+     "label": "중지됨",
+     "source": "runs.status CANCELLED 또는 전체 중지 스위치(stop_file)"
+    }
+   }
+  },
+  "planner": {
+   "avatar": "avatars/planner.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/planner_idle.png",
+     "label": "대기",
+     "source": "호출 없음"
+    },
+    "PLANNING": {
+     "sprite": "sprites/planner_planning.png",
+     "label": "작업 제안 중",
+     "source": "planner 역할 LLM 호출 중"
+    },
+    "DONE": {
+     "sprite": "sprites/planner_done.png",
+     "label": "제안 완료",
+     "source": "제안이 backlog 에 등록됨"
+    },
+    "FAILED": {
+     "sprite": "sprites/planner_failed.png",
+     "label": "LLM 오류",
+     "source": "LLM 오류"
+    },
+    "KILLED": {
+     "sprite": "sprites/planner_killed.png",
+     "label": "중지됨",
+     "source": "run 중지·stop_file"
+    }
+   }
+  },
+  "explorer": {
+   "avatar": "avatars/explorer.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/explorer_idle.png",
+     "label": "대기",
+     "source": "호출 없음"
+    },
+    "PLANNING": {
+     "sprite": "sprites/explorer_planning.png",
+     "label": "관찰 분석 중",
+     "source": "analyst/goals 역할 분석 중"
+    },
+    "FINDING_CANDIDATE": {
+     "sprite": "sprites/explorer_finding_candidate.png",
+     "label": "후보 발견",
+     "source": "findings.status CANDIDATE 생성"
+    },
+    "DONE": {
+     "sprite": "sprites/explorer_done.png",
+     "label": "분석 완료",
+     "source": "분석 완료"
+    },
+    "FAILED": {
+     "sprite": "sprites/explorer_failed.png",
+     "label": "분석 실패",
+     "source": "분석 오류"
+    },
+    "KILLED": {
+     "sprite": "sprites/explorer_killed.png",
+     "label": "중지됨",
+     "source": "run 중지·stop_file"
+    }
+   }
+  },
+  "worker": {
+   "avatar": "avatars/worker.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/worker_idle.png",
+     "label": "대기",
+     "source": "backlog_items PENDING·READY"
+    },
+    "TOOL_CALL": {
+     "sprite": "sprites/worker_tool_call.png",
+     "label": "도구 실행 중",
+     "source": "backlog_items RUNNING"
+    },
+    "AWAITING_APPROVAL": {
+     "sprite": "sprites/worker_awaiting_approval.png",
+     "label": "승인 대기",
+     "source": "policy ALLOW_WITH_APPROVAL·NEEDS_SCOPE_CONFIRMATION"
+    },
+    "POLICY_BLOCKED": {
+     "sprite": "sprites/worker_policy_blocked.png",
+     "label": "정책 차단",
+     "source": "backlog_items BLOCKED / policy DENY"
+    },
+    "RETRY": {
+     "sprite": "sprites/worker_retry.png",
+     "label": "재시도",
+     "source": "retry_item 으로 재시도 요청"
+    },
+    "DONE": {
+     "sprite": "sprites/worker_done.png",
+     "label": "작업 성공",
+     "source": "backlog_items SUCCEEDED"
+    },
+    "FAILED": {
+     "sprite": "sprites/worker_failed.png",
+     "label": "작업 실패",
+     "source": "backlog_items FAILED"
+    },
+    "KILLED": {
+     "sprite": "sprites/worker_killed.png",
+     "label": "중지됨",
+     "source": "run 중지·stop_file"
+    }
+   }
+  },
+  "verifier": {
+   "avatar": "avatars/verifier.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/verifier_idle.png",
+     "label": "대기",
+     "source": "호출 없음"
+    },
+    "PLANNING": {
+     "sprite": "sprites/verifier_planning.png",
+     "label": "교차 검증 중",
+     "source": "LLM 교차검증(stage=verifier) 중"
+    },
+    "AWAITING_APPROVAL": {
+     "sprite": "sprites/verifier_awaiting_approval.png",
+     "label": "사람 검토 대기",
+     "source": "findings.status NEEDS_REVIEW(사람 검토)"
+    },
+    "DONE": {
+     "sprite": "sprites/verifier_done.png",
+     "label": "판정 기록",
+     "source": "교차검증 verdict 기록(CONFIRMS·REFUTES·INSUFFICIENT)"
+    },
+    "FAILED": {
+     "sprite": "sprites/verifier_failed.png",
+     "label": "검증 오류",
+     "source": "교차검증 ERROR"
+    },
+    "KILLED": {
+     "sprite": "sprites/verifier_killed.png",
+     "label": "중지됨",
+     "source": "run 중지·stop_file"
+    }
+   }
+  },
+  "policy": {
+   "avatar": "avatars/policy.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/policy_idle.png",
+     "label": "대기",
+     "source": "판정 없음"
+    },
+    "DONE": {
+     "sprite": "sprites/policy_done.png",
+     "label": "허용",
+     "source": "policy_decision ALLOW"
+    },
+    "AWAITING_APPROVAL": {
+     "sprite": "sprites/policy_awaiting_approval.png",
+     "label": "승인 필요",
+     "source": "policy_decision ALLOW_WITH_APPROVAL·NEEDS_SCOPE_CONFIRMATION"
+    },
+    "POLICY_BLOCKED": {
+     "sprite": "sprites/policy_policy_blocked.png",
+     "label": "거부",
+     "source": "policy_decision DENY"
+    },
+    "KILLED": {
+     "sprite": "sprites/policy_killed.png",
+     "label": "중지됨",
+     "source": "stop_file(모든 호출 거부)"
+    }
+   }
+  },
+  "evidence": {
+   "avatar": "avatars/evidence.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/evidence_idle.png",
+     "label": "대기",
+     "source": "저장 없음"
+    },
+    "TOOL_CALL": {
+     "sprite": "sprites/evidence_tool_call.png",
+     "label": "증거 저장 중",
+     "source": "증거 파일 저장 중"
+    },
+    "DONE": {
+     "sprite": "sprites/evidence_done.png",
+     "label": "저장·해시 완료",
+     "source": "경로·SHA-256 기록"
+    },
+    "FAILED": {
+     "sprite": "sprites/evidence_failed.png",
+     "label": "무결성 불일치",
+     "source": "evidence.verify 불일치"
+    },
+    "KILLED": {
+     "sprite": "sprites/evidence_killed.png",
+     "label": "중지됨",
+     "source": "run 중지·stop_file"
+    }
+   }
+  },
+  "reporter": {
+   "avatar": "avatars/reporter.png",
+   "states": {
+    "IDLE": {
+     "sprite": "sprites/reporter_idle.png",
+     "label": "대기",
+     "source": "호출 없음"
+    },
+    "PLANNING": {
+     "sprite": "sprites/reporter_planning.png",
+     "label": "초안 작성 중",
+     "source": "reporter 역할 초안 작성 중"
+    },
+    "AWAITING_APPROVAL": {
+     "sprite": "sprites/reporter_awaiting_approval.png",
+     "label": "검토 대기",
+     "source": "초안(사람 승인 전)"
+    },
+    "DONE": {
+     "sprite": "sprites/reporter_done.png",
+     "label": "초안 생성",
+     "source": "초안 생성"
+    },
+    "FAILED": {
+     "sprite": "sprites/reporter_failed.png",
+     "label": "생성 실패",
+     "source": "생성 오류"
+    },
+    "KILLED": {
+     "sprite": "sprites/reporter_killed.png",
+     "label": "중지됨",
+     "source": "run 중지·stop_file"
+    }
+   }
+  }
+ }
+}
