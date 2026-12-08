@@ -1888,7 +1888,7 @@ LLM 호출 목적(purpose) 중 체크리스트 전용은 `analyst` 하나다. �
 
 섹션 S 의 S2-0(상한 수정) → T2 의 클라우드 모델 차단·프로파일 옵션(장비 불필요, 먼저 가능) → 장비 도착 → T3 설치 → T4 검증.
 
-## V. 에이전트 상태 캐릭터 에셋(민티) (2026-12-07 기록, **에셋만 커밋 — UI 연동 미착수**)
+## V. 에이전트 상태 캐릭터 에셋(부) (2026-12-07 기록, **에셋만 커밋 — UI 연동 미착수**)
 
 웹 UI 에서 각 에이전트의 동작·상태를 픽셀 캐릭터 애니메이션으로 보여 주기 위한 에셋. 디자인 캔버스(claude.ai 디자인
 아티팩트 "에이전트 캐릭터 디자인 시안")에서 시안을 거쳐 확정했고, 산출물과 생성 스크립트를 저장소에 넣었다.
@@ -1897,10 +1897,10 @@ LLM 호출 목적(purpose) 중 체크리스트 전용은 `analyst` 하나다. �
 
 | 경로 | 내용 |
 |---|---|
-| `web/public/agents/minty/sprites/` | 에이전트×상태 46개 가로 스트립(512×512 × 16프레임, 8fps, 2초 반복, 투명 배경), 약 42MB |
-| `web/public/agents/minty/avatars/` | 정지 아바타 8개 + 기본 캐릭터(`base.png`), 512×512 |
-| `web/public/agents/minty/manifest.json` | 에이전트 → 상태 → `{sprite, label, source}`(`source` = 대응 코드 상태값) |
-| `tools/minty/` | 생성 스크립트(Python: numpy·Pillow·scipy)와 원본 에셋. 저장소 사본으로 worker 8개 상태를 다시 만들어 커밋본과 픽셀 단위 일치 확인 |
+| `web/public/agents/boo/sprites/` | 에이전트×상태 46개 가로 스트립(512×512 × 16프레임, 8fps, 2초 반복, 투명 배경), 약 42MB |
+| `web/public/agents/boo/avatars/` | 정지 아바타 8개 + 기본 캐릭터(`base.png`), 512×512 |
+| `web/public/agents/boo/manifest.json` | 에이전트 → 상태 → `{sprite, label, source}`(`source` = 대응 코드 상태값) |
+| `tools/boo/` | 생성 스크립트(Python: numpy·Pillow·scipy)와 원본 에셋. 저장소 사본으로 worker 8개 상태를 다시 만들어 커밋본과 픽셀 단위 일치 확인 |
 
 ### V2. 디자인 결정
 
@@ -1939,3 +1939,13 @@ LLM 호출 목적(purpose) 중 체크리스트 전용은 `analyst` 하나다. �
 ### V5. 다음 단계
 
 V4 의 상태 신호 확정(특히 LLM 호출 진행 표시) → 진단 상세 화면에 에이전트 상태 패널(아바타 + 상태 스프라이트) 시안 → 연동·검증.
+
+### V6. 에이전트 화면 구현·구조 확인 (2026-12-08)
+
+`/agents` 화면(`web/src/app/(main)/agents/page.tsx`)과 상태 API(`GET /api/runs/{id}/agent-status`, DB 기록만 읽음)를 추가했다. **역할 구성은 섹션 S1(목표 구조)**:
+Strategist·Dispatcher·Operator·결정론적 검증기·Reviewer·Coverage critic·Reporter/analyst + 인프라(Coordinator·Policy·Evidence). 캐릭터 대응: Strategist=planner, Operator=worker,
+Reviewer=verifier, Reporter/analyst=reporter(에셋 8종 중 explorer 는 미사용). **캐릭터 = LLM 역할만**(Strategist·Operator·Coverage critic·Reviewer·Reporter/analyst — Coverage critic 은 Policy 그림 재사용, 사용자 결정 2026-12-08; Policy 에 없는 FAILED 상태는 IDLE 그림으로 대체). **LLM 이 아닌 Python 코드·함수는 이름 상자**(Coordinator·Policy·Evidence·결정론적 검증기, 미구현 Dispatcher 는 점선). 에셋 중 coordinator·evidence·explorer 캐릭터는 화면에서 쓰지 않는다.
+소스로 확인한 호출 관계: Coordinator(`run_loop`)→Planner(`planner.plan`)·Worker(`worker.execute`); Planner 는 제안 후 `policy.decide` 로 READY/BLOCKED 만 정함; Worker 는 도구 호출 직전마다 Policy 를 거쳐
+Evidence 에 저장; 증거·사실 변경은 `change_events` 로 Coordinator 를 깨움; LLM 발견(planner·worker 제안)은 Reviewer(`explore.verify_llm_finding`, 다른 모델)가 교차 검증; Reporter 는 DB 로 초안 생성.
+상태 판정은 `model_calls.purpose`(코드 확인: explore·decompose_goal·bootstrap_probe / worker_decide·worker_step / llm_cross_check / coverage_review / report_polish·analyze:*)와 backlog·findings·evidence 기록.
+미확인: LLM 호출 '진행 중' 신호(완료 후 30초만 DONE), 화면의 실제 렌더링.

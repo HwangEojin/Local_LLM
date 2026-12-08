@@ -7,6 +7,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import {
+  Bot,
   LayoutDashboard,
   List,
   LogOut,
@@ -87,6 +88,7 @@ type NavItem = { href: string; label: string; Icon: typeof List; active: (path: 
 const WORK_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "대시보드", Icon: LayoutDashboard, active: (p) => p === "/dashboard" },
   { href: "/runs", label: "실행", Icon: List, active: (p) => p === "/runs" || (p.startsWith("/runs/") && p !== "/runs/new") },
+  { href: "/agents", label: "에이전트 상태", Icon: Bot, active: (p) => p === "/agents" },
   { href: "/findings", label: "발견 사항", Icon: ShieldAlert, active: (p) => p === "/findings" },
   { href: "/assets", label: "자산", Icon: Network, active: (p) => p === "/assets" || p.startsWith("/assets/") },
   { href: "/traffic", label: "트래픽", Icon: Radar, active: (p) => p === "/traffic" },
@@ -132,7 +134,7 @@ export function Sidebar() {
   }
 
   return (
-    <aside className="flex h-screen w-56 shrink-0 flex-col justify-between border-r border-line bg-surface/60 px-2 py-3">
+    <aside className="sticky top-0 flex h-screen w-56 shrink-0 flex-col justify-between border-r border-line bg-surface/60 px-2 py-3">
       <div className="space-y-5">
         <Link href="/runs" className="flex items-center gap-2 px-2 text-sm font-semibold tracking-tight text-ink">
           <ShieldCheck className="h-5 w-5 text-accent" aria-hidden />

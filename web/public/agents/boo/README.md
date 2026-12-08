@@ -1,4 +1,4 @@
-# 민티 에이전트 캐릭터 에셋
+# 부 에이전트 캐릭터 에셋
 
 웹 UI 에서 에이전트 상태를 보여 주는 픽셀 캐릭터. 기획·결정 경위는 `docs/UPGRADE_PLAN.md` 섹션 V.
 
@@ -15,14 +15,14 @@
 ## 사용 예 (CSS)
 
 ```css
-.minty {
+.boo {
   width: 128px; height: 128px;
-  background: url(/agents/minty/sprites/worker_idle.png) 0 0 / 2048px 128px no-repeat;
+  background: url(/agents/boo/sprites/worker_idle.png) 0 0 / 2048px 128px no-repeat;
   image-rendering: pixelated;
-  animation: minty 2s steps(16) infinite;
+  animation: boo 2s steps(16) infinite;
 }
-@keyframes minty { to { background-position: -2048px 0; } }
-@media (prefers-reduced-motion: reduce) { .minty { animation: none; } }
+@keyframes boo { to { background-position: -2048px 0; } }
+@media (prefers-reduced-motion: reduce) { .boo { animation: none; } }
 ```
 
 표시 크기는 512 의 약수(256·128·64)를 권장 — 그 밖의 크기는 픽셀 칸 폭이 고르지 않게 보일 수 있다.
@@ -31,4 +31,4 @@
 
 - 애니메이션은 PostgreSQL 에 기록된 실제 상태가 바뀔 때만 전환한다(추측·LLM 출력만으로 전환하지 않음).
 - `FINDING_CANDIDATE`(후보 발견)는 확정 취약점이 아니고, `DONE` 은 모든 영역 검증 완료가 아니다.
-- 다시 만들 때는 `tools/minty/` 의 생성 스크립트를 쓴다(직접 편집하지 않음).
+- 다시 만들 때는 `tools/boo/` 의 생성 스크립트를 쓴다(직접 편집하지 않음).

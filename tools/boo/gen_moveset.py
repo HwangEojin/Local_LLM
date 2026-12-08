@@ -3,7 +3,7 @@
 import sys, os, json, math, numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import minty_engine as E
+import boo_engine as E
 from PIL import Image, ImageDraw, ImageFont
 
 OUT = os.environ.get('MINTY_OUT', os.path.join(HERE, 'out'))
@@ -105,7 +105,7 @@ if __name__ == '__main__':
                 d = ImageDraw.Draw(sheet[i])
                 d.text((col * T + 24, row * (T + LB) + T + 6), ko, font=font, fill=(240, 240, 240))
                 d.text((col * T + 24 + font.getlength(ko) + 12, row * (T + LB) + T + 15), st, font=font_s, fill=(150, 156, 166))
-        sheet[0].save(f'{OUT}/sheets/minty-{agent}-moveset.png', save_all=True, append_images=sheet[1:],
+        sheet[0].save(f'{OUT}/sheets/boo-{agent}-moveset.png', save_all=True, append_images=sheet[1:],
                       duration=1000 // FPS, loop=0, optimize=True)
         print(agent, len(sts), 'done', flush=True)
     if not sys.argv[1:]:

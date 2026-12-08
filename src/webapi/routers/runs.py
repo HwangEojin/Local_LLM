@@ -656,3 +656,79 @@ def approve_report(run_ref: str, filename: str, body: ApproveReportBody, cfg=Dep
     wb_db.audit(conn, run["id"], "report_approved", {"file": filename, "approved_by": user, "approved_at": now})
     conn.commit()
     return {"file": filename, "approved_by": user, "approved_at": now}
+
+
+# ── 에이전트 상태(캐릭터 화면용) ──
+# 새 진단 로직 없음: runs/backlog_items/findings/model_calls/evidence 에 이미 기록된 값만 읽어 계획서 섹션 S1 의 역할별
+# 상태로 옮긴다. 기록에 없는 것(LLM 호출 '진행 중' 등)은 지어내지 않고 IDLE/최근 완료로만 표시.
+# model_calls.purpose(코드 확인): explore·decompose_goal·bootstrap_probe=Strategist(현재 planner 겸함),
+# worker_decide·worker_step=Operator, llm_cross_check=Reviewer, coverage_review=Coverage critic,
+# report_polish·analyze:*=Reporter/analyst.
+_RECENT_S = 30  # 이 시간 안에 기록된 완료 신호만 DONE 으로 보여 준다
+_PURPOSES = {"strategist": ("explore", "decompose_goal", "bootstrap_probe"), "operator": ("worker_decide", "worker_step"),
+             "reviewer": ("llm_cross_check",), "critic": ("coverage_review",), "reporter": ("report_polish", "analyze")}
+
+
+def agent_states(run: dict, bl: dict, fd: dict, calls: list, ev_age: float | None, killed: bool, rules: int = 0) -> dict:
+    """순수 함수(DB 값 → 상태). 각 항목 = {state, basis(근거)}. state=None 이면 구현되지 않은 역할."""
+    st = run["status"]
+    out: dict[str, dict] = {}
+
+    def put(name, state, basis):
+        out[name] = {"state": "KILLED" if killed else state, "basis": "중지됨(run CANCELLED 또는 중지 스위치)" if killed else basis}
+
+    put("coordinator", {"RUNNING": "PLANNING", "COMPLETED": "DONE", "FAILED": "FAILED"}.get(st, "IDLE"), f"runs.status={st}")
+    out["dispatcher"] = {"state": None, "basis": "미구현(계획서 S2-5 — 현재는 coordinator 가 백로그 우선순위로 배정)"}
+    for name, keys in _PURPOSES.items():
+        last = next((c for c in calls if any((c["purpose"] or "").startswith(k) for k in keys)), None)
+        if last and not last["ok"] and last["age"] < 300:
+            put(name, "FAILED", "최근 LLM 호출 오류(model_calls)")
+        elif last and last["age"] < _RECENT_S:
+            put(name, "DONE", f"{_RECENT_S}초 안에 LLM 호출 기록(model_calls)")
+        else:
+            put(name, "IDLE", "최근 기록 없음")
+    if fd.get("NEEDS_REVIEW"):
+        put("reviewer", "AWAITING_APPROVAL", f"NEEDS_REVIEW finding {fd['NEEDS_REVIEW']}건")
+    put("rules", "DONE" if rules else "IDLE", f"규칙 신호로 기록된 finding {rules}건(RULE_*)" if rules else "규칙 신호 finding 없음")
+    if bl.get("RUNNING"):
+        w = ("TOOL_CALL", f"backlog RUNNING {bl['RUNNING']}건")
+    elif bl.get("NEEDS_REVIEW"):
+        w = ("AWAITING_APPROVAL", f"승인 대기 작업 {bl['NEEDS_REVIEW']}건")
+    elif bl.get("BLOCKED"):
+        w = ("POLICY_BLOCKED", f"정책 차단 작업 {bl['BLOCKED']}건")
+    elif st == "COMPLETED":
+        w = ("DONE", "runs.status=COMPLETED(모든 영역 검증 완료를 뜻하지 않음)")
+    elif st == "FAILED":
+        w = ("FAILED", "runs.status=FAILED")
+    else:
+        w = ("IDLE", "실행 중인 작업 없음")
+    # Operator 는 LLM 이 단계를 고르는 중이어도 같은 작업이 RUNNING 이라 위 판정이 우선한다
+    if w[0] in ("IDLE", "DONE") and out["operator"]["state"] in ("DONE", "FAILED"):
+        w = (out["operator"]["state"], out["operator"]["basis"])
+    put("operator", *w)
+    p = ("AWAITING_APPROVAL", "승인 대기 작업 있음") if bl.get("NEEDS_REVIEW") else         ("POLICY_BLOCKED", "정책 차단 작업 있음") if bl.get("BLOCKED") else ("IDLE", "차단·대기 없음")
+    put("policy", *p)
+    put("evidence", "DONE" if ev_age is not None and ev_age < _RECENT_S else "IDLE",
+        "최근 증거 저장 기록(evidence)" if ev_age is not None and ev_age < _RECENT_S else "최근 기록 없음")
+    return out
+
+
+@router.get("/{run_ref}/agent-status")
+def get_agent_status(run_ref: str, cfg=Depends(get_cfg), conn=Depends(get_conn), user: str = Depends(current_user)):
+    run = _load_run(conn, run_ref)
+    rid = run["id"]
+    bl = {r["status"]: r["n"] for r in conn.execute(
+        "SELECT status, count(*) AS n FROM backlog_items WHERE run_id=%s GROUP BY status", (rid,))}
+    fd = {r["status"]: r["n"] for r in conn.execute(
+        "SELECT status, count(*) AS n FROM findings WHERE run_id=%s GROUP BY status", (rid,))}
+    rules = conn.execute("SELECT count(*) AS n FROM findings WHERE run_id=%s AND verification LIKE 'RULE_%%'",
+                         (rid,)).fetchone()["n"]
+    calls = conn.execute(
+        "SELECT purpose, ok, extract(epoch FROM now()-ts) AS age FROM model_calls WHERE run_id=%s "
+        "ORDER BY ts DESC LIMIT 40", (rid,)).fetchall()
+    ev = conn.execute("SELECT extract(epoch FROM now()-max(collected_at)) AS age FROM evidence WHERE run_id=%s",
+                      (rid,)).fetchone()
+    killed = run["status"] == "CANCELLED" or cfg.stop_file.exists()
+    return {"run": {"id": str(rid), "run_code": run.get("run_code"), "status": run["status"]},
+            "loop_running": _loop_running(rid), "killed": killed, "layout": cfg.agent_layout,
+            "agents": agent_states(run, bl, fd, calls, ev["age"] if ev else None, killed, rules)}

@@ -1,10 +1,10 @@
-"""민티 에이전트 무브셋 엔진 — 기본 픽셀을 변형(회전·확대·늘이기) 없이 칸 단위 이동·교체만으로 프레임을 만든다."""
+"""부 에이전트 무브셋 엔진 — 기본 픽셀을 변형(회전·확대·늘이기) 없이 칸 단위 이동·교체만으로 프레임을 만든다."""
 import sys, numpy as np
 import os as _os
 HERE = _os.path.dirname(_os.path.abspath(__file__))
 ASSETS = _os.path.join(HERE, 'assets')
 sys.path.insert(0, HERE)
-import minty_parts as G
+import boo_parts as G
 from PIL import Image
 
 SRC = G.src

@@ -1,11 +1,11 @@
-"""민티 에이전트 바리에이션 v2 — 원본 투명 PNG 위에 색 변경 + 모자/도구/소품 도트를 얹는다."""
+"""부 에이전트 바리에이션 v2 — 원본 투명 PNG 위에 색 변경 + 모자/도구/소품 도트를 얹는다."""
 import numpy as np, json, os
 import os as _os
 HERE = _os.path.dirname(_os.path.abspath(__file__))
 ASSETS = _os.path.join(HERE, 'assets')
 from PIL import Image
 
-BASE = os.path.join(ASSETS, 'minty-pixel-transparent.png')
+BASE = os.path.join(ASSETS, 'boo-pixel-transparent.png')
 OUT = os.path.join(HERE, 'out', 'avatars_v9')
 src = np.asarray(Image.open(BASE)).astype(float)
 
@@ -598,7 +598,7 @@ if __name__ == '__main__':
     meta, tiles = [], []
     for ag in AGENTS:
         img = build(ag)
-        p = f'{OUT}/minty-{ag[0]}.png'
+        p = f'{OUT}/boo-{ag[0]}.png'
         Image.fromarray(img.astype(np.uint8), 'RGBA').save(p)
         meta.append(dict(key=ag[0], name=ag[1], role=ag[2], hat=ag[5], tool=ag[6], acc=ag[7], path=p))
         bg = Image.new('RGBA', (1024, 1024), (40, 44, 52, 255)); bg.alpha_composite(Image.open(p))

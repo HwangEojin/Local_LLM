@@ -110,3 +110,25 @@ textarea {
 .panel-in {
   animation: slide-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* 에이전트 캐릭터(boo) 스프라이트: 512px 프레임 16장 가로 스트립을 128px 로 줄여 steps 로 재생(정수 픽셀 유지) */
+.boo-sprite {
+  width: 128px;
+  height: 128px;
+  background-size: 2048px 128px;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+  animation: boo-play 2s steps(16) infinite;
+}
+@keyframes boo-play {
+  to { background-position: -2048px 0; }
+}
+/* 작은 픽셀 캐릭터 루프라 OS 의 '애니메이션 줄이기' 설정과 무관하게 재생한다(화면의 일시정지 버튼으로 멈출 수 있음) */
+.boo-flow { animation: boo-dash 0.8s linear infinite; }
+@keyframes boo-dash { to { stroke-dashoffset: -11; } }
+
+/* 위의 전역 '애니메이션 줄이기' 규칙(0.01ms 강제)에서 에이전트 캐릭터·흐름선만 제외 — 일시정지 버튼으로 멈출 수 있다 */
+@media (prefers-reduced-motion: reduce) {
+  .boo-sprite { animation-duration: 2s !important; }
+  .boo-flow { animation-duration: 0.8s !important; }
+}
