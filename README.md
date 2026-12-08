@@ -90,7 +90,7 @@ $wb = ".venv\Scripts\python", "-m", "diagnostic_workbench"
 |---|---|---|
 | Burp | Burp 실행 + MCP Server 확장(`http://127.0.0.1:9876/`) | 범위 밖 호스트 항목은 저장 전에 걸러낸다 |
 | Playwright | `npx playwright install chromium` | 도착 주소가 범위 밖이면 출력 저장을 막는다 |
-| Frida | frida-server/장치 | attach·spawn·hook 은 `dangerous` |
+| Frida | frida-server/장치 | attach·spawn·hook 은 인터셉트 규칙(`ask-dangerous-frida`)으로 호출마다 사람 승인 |
 | Ghidra / JADX | 본체에서 대상을 열고 플러그인(8091 / 8650) 켜기 | 어떤 대상이 열렸는지는 범위로 검증할 수 없다(운영자 책임) |
 
 Windows 가 8034–8133 포트를 예약해 둔 PC 에서는 8080·8090 을 쓸 수 없다.
@@ -124,15 +124,22 @@ cd web && npm install && npm run dev    # 프론트엔드(기본 :3000)
 | `src/diagnostic_workbench/config.py`, `runs.py` | 설정 로딩, 실행 생성, 자산 등록, 도구 레지스트리 |
 | `src/diagnostic_workbench/policy.py`, `src/audit/policy.py` | `ALLOW / ALLOW_WITH_APPROVAL / DENY / NEEDS_SCOPE_CONFIRMATION` 판정(범위·제외·DNS·중지·승인·도착 주소) |
 | `planner.py`, `backlog.py`, `coordinator.py` | 변경 기반 계획, 상태 전이와 `SKIP LOCKED` 점유, 실행 반복·중지·취소 |
-| `worker.py`, `evidence.py`, `tools.py` | 도구 호출 → 증적 → 규칙 판정 → 발견 사항, 자산 관찰 |
-| `explore.py`, `traces.py` | LLM 탐색 제안과 검증, 탐색 그래프, Activity 검색 |
-| `reporting.py` | DB 기록을 보고서 모듈 형식으로 넘기는 어댑터 |
-| `src/audit/` | 공용 라이브러리: 스키마 검증, 범위 정책, 체크리스트 로더, 규칙 판정, MCP/Ollama 클라이언트, Word/Excel 보고서 |
+| `triggers.py`, `enrich.py`, `dispatcher.py` | 결정론 후속 작업: 조건 트리거, 자산 자동 보강, 정체 가설 재배정(LLM 없음) |
+| `explore.py`, `prompts.py` | LLM 탐색 제안(planner)·부트스트랩 프로브·Coverage critic·교차 검증, 역할별 프롬프트·스킬 |
+| `worker.py` | 작업 실행: 단계 루프(`run_tool` → `policy.decide`), 증적 → 규칙 신호 → 발견 사항, 자산 관찰, 재검증 |
+| `tools.py`, `http_tool.py`, `ext_tools.py`, `proxy.py` | 내장 도구(nmap·tls·shell), `http.request`·인증 세션, sqlmap·nuclei·ffuf·OOB 래퍼, 기록 프록시 |
+| `hypotheses.py`, `fingerprint.py`, `compare.py` | 가설 원장, finding 중복 제거 지문, 실행 간 비교 |
+| `evidence.py`, `traces.py` | 증적 저장·해시 대조, Activity(도구 호출 단계) 검색 |
+| `reporting.py`, `notify.py` | DB 기록 → 보고서 모듈 어댑터, 확정 알림 웹훅 |
+| `src/audit/` | 공용 라이브러리: 스키마 검증, 범위 정책(`host_matches`), 탐지 신호(`signals.py`), 체크리스트 로더, MCP/Ollama 클라이언트, Word/Excel 보고서 |
 | `src/webapi/`, `web/` | 로컬 웹 UI(§6). 새 진단 로직 없이 위 모듈을 그대로 부르는 어댑터 |
+| `scripts/bench.py` | 구성별 같은 조건 측정 하네스(허가된 대상만) |
 
 판정 값: `PASS, FAIL, NOT_APPLICABLE, NEEDS_REVIEW, INCONCLUSIVE, NOT_RUN`. 작업 상태: `PENDING → READY → RUNNING → SUCCEEDED | FAILED | BLOCKED | NEEDS_REVIEW | CANCELLED`.
 
-구현 현황과 진행 중인 작업은 git 커밋 이력과 [docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md)를 참고한다 — 이 README 에는 변하지 않는 사용법만 담는다.
+진행 중·예정 작업은 [docs/UPGRADE_PLAN.md](docs/UPGRADE_PLAN.md), 끝난 작업은 git 커밋 이력. 이 README 에는 사용법만 담는다.
+
+테스트: `python -m unittest discover -s tests -t .` (DB 테스트는 `WORKBENCH_PG_DSN` 필요, 웹 테스트는 `.[web]` 필요).
 
 ## 8. 문제 해결
 
