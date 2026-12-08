@@ -18,7 +18,7 @@ type AgentStatus = {
   loop_running: boolean;
   killed: boolean;
   layout?: string;
-  agents: Record<string, { state: string | null; basis: string }>;
+  agents: Record<string, { state: string; basis: string }>;
 };
 
 // LLM 역할 = 캐릭터 카드(sprite=boo 캐릭터 키). Coverage critic 은 전용 그림이 없어 policy 그림을 재사용(사용자 결정 2026-12-08).
@@ -32,7 +32,7 @@ const NODES: { key: string; name: string; sprite: string; note: string; pos: [nu
 // LLM 이 아닌 구성요소 = 이름만 적은 상자(sub=코드 위치/상태 설명)
 const BOXES: { key: string; name: string; sub: string; pos: [number, number]; w: number; dashed?: boolean }[] = [
   { key: "coordinator", name: "Coordinator", sub: "coordinator.run_loop", pos: [560, 45], w: 150 },
-  { key: "dispatcher", name: "Dispatcher", sub: "미구현", pos: [330, 235], w: 130, dashed: true },
+  { key: "dispatcher", name: "Dispatcher", sub: "dispatcher.redispatch", pos: [330, 235], w: 150 },
   { key: "evidence", name: "Evidence", sub: "evidence.store", pos: [810, 235], w: 140 },
   { key: "policy", name: "Policy", sub: "policy.decide", pos: [330, 380], w: 130 },
   { key: "rules", name: "결정론적 검증기", sub: "규칙 신호(RULE_*)", pos: [810, 360], w: 150 },
@@ -45,14 +45,14 @@ const STATE_KO: Record<string, string> = {
 const BOX_STATES = ["IDLE", "PLANNING", "DONE", "FAILED"];
 const BASE = "/agents/boo/";
 
-// 화살표 = 소스에서 확인한 호출·데이터 흐름. 점선 = 이벤트·제안·미구현 역할이 낀 간접 경로. 직각으로 꺾는다.
+// 화살표 = 소스에서 확인한 호출·데이터 흐름. 점선 = 이벤트·제안 등 간접 경로. 직각으로 꺾는다.
 const W = 1000, H = 670, NW = 160, NH = 190;
 type Pt = [number, number];
 const EDGES: { from: string; to: string; label: string; pts: Pt[]; lx: number; ly: number; anchor?: "start" | "end"; dashed?: boolean; both?: boolean }[] = [
   { from: "coordinator", to: "strategist", label: "계획 호출", pts: [[485, 45], [100, 45], [100, 140]], lx: 290, ly: 37 },
   { from: "coordinator", to: "operator", label: "작업 배정", pts: [[560, 73], [560, 140]], lx: 568, ly: 112, anchor: "start" },
   { from: "evidence", to: "coordinator", label: "변경 이벤트(재계획 신호)", pts: [[810, 207], [810, 45], [635, 45]], lx: 722, ly: 37, dashed: true },
-  { from: "strategist", to: "dispatcher", label: "가설", pts: [[180, 235], [265, 235]], lx: 222, ly: 227, dashed: true },
+  { from: "strategist", to: "dispatcher", label: "가설 원장", pts: [[180, 235], [255, 235]], lx: 218, ly: 227, dashed: true },
   { from: "dispatcher", to: "operator", label: "배정", pts: [[395, 235], [480, 235]], lx: 437, ly: 227, dashed: true },
   { from: "operator", to: "evidence", label: "도구 결과", pts: [[640, 235], [740, 235]], lx: 690, ly: 227 },
   { from: "strategist", to: "policy", label: "제안 사전 판정", pts: [[100, 330], [100, 380], [265, 380]], lx: 182, ly: 372 },
@@ -141,7 +141,7 @@ export default function AgentsPage() {
         선택한 진단의 DB 기록을 3초마다 읽어 역할별 상태를 캐릭터로 보여 줍니다. “후보 발견”은 확정 취약점이 아니고, “완료”는 모든 영역 검증 완료가 아닙니다.
       </p>
       <p className="text-xs text-faint">
-        역할 구성은 계획서 섹션 S1(목표 구조)을 따릅니다. 화살표 = 코드의 호출·데이터 흐름(점선은 이벤트·제안·미구현 역할이 낀 간접 경로). 캐릭터 = LLM 역할, 이름 상자 = LLM 이 아닌 Python 코드·함수(점선 상자는 미구현).
+        역할 구성은 계획서 섹션 S1(목표 구조)을 따릅니다. 화살표 = 코드의 호출·데이터 흐름(점선은 이벤트·제안 등 간접 경로 — Dispatcher 는 operator 구성에서만 동작). 캐릭터 = LLM 역할, 이름 상자 = LLM 이 아닌 Python 코드·함수().
         사람의 검토·승인은 그래프 밖이며, 보고서는 승인 전까지 초안입니다.
       </p>
       {error && <Banner onClose={() => setError(null)}>{error}</Banner>}
@@ -202,9 +202,8 @@ export default function AgentsPage() {
                 })}
               </svg>
               {BOXES.map((b) => {
-                const unimpl = status?.agents[b.key]?.state === null && !preview;
                 const cur = stateOf(b.key);
-                const active = !unimpl && cur !== "IDLE" && cur !== "KILLED";
+                const active = cur !== "IDLE" && cur !== "KILLED";
                 return (
                   <div
                     key={b.key}

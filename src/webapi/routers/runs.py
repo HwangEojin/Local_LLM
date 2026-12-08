@@ -669,8 +669,9 @@ _PURPOSES = {"strategist": ("explore", "decompose_goal", "bootstrap_probe"), "op
              "reviewer": ("llm_cross_check",), "critic": ("coverage_review",), "reporter": ("report_polish", "analyze")}
 
 
-def agent_states(run: dict, bl: dict, fd: dict, calls: list, ev_age: float | None, killed: bool, rules: int = 0) -> dict:
-    """순수 함수(DB 값 → 상태). 각 항목 = {state, basis(근거)}. state=None 이면 구현되지 않은 역할."""
+def agent_states(run: dict, bl: dict, fd: dict, calls: list, ev_age: float | None, killed: bool, rules: int = 0,
+                 redispatch_age: float | None = None, layout: str = "classic") -> dict:
+    """순수 함수(DB 값 → 상태). 각 항목 = {state, basis(근거)}. """
     st = run["status"]
     out: dict[str, dict] = {}
 
@@ -678,7 +679,12 @@ def agent_states(run: dict, bl: dict, fd: dict, calls: list, ev_age: float | Non
         out[name] = {"state": "KILLED" if killed else state, "basis": "중지됨(run CANCELLED 또는 중지 스위치)" if killed else basis}
 
     put("coordinator", {"RUNNING": "PLANNING", "COMPLETED": "DONE", "FAILED": "FAILED"}.get(st, "IDLE"), f"runs.status={st}")
-    out["dispatcher"] = {"state": None, "basis": "미구현(계획서 S2-5 — 현재는 coordinator 가 백로그 우선순위로 배정)"}
+    if layout != "operator":
+        put("dispatcher", "IDLE", "operator 구성에서만 동작(현재 구성 classic — coordinator 가 백로그 우선순위로 배정)")
+    elif redispatch_age is not None and redispatch_age < _RECENT_S:
+        put("dispatcher", "DONE", f"{_RECENT_S}초 안에 정체 가설 재배정(backlog redispatch:*)")
+    else:
+        put("dispatcher", "IDLE", "최근 재배정 없음")
     for name, keys in _PURPOSES.items():
         last = next((c for c in calls if any((c["purpose"] or "").startswith(k) for k in keys)), None)
         if last and not last["ok"] and last["age"] < 300:
@@ -728,7 +734,10 @@ def get_agent_status(run_ref: str, cfg=Depends(get_cfg), conn=Depends(get_conn),
         "ORDER BY ts DESC LIMIT 40", (rid,)).fetchall()
     ev = conn.execute("SELECT extract(epoch FROM now()-max(collected_at)) AS age FROM evidence WHERE run_id=%s",
                       (rid,)).fetchone()
+    rd = conn.execute("SELECT extract(epoch FROM now()-max(created_at)) AS age FROM backlog_items WHERE run_id=%s "
+                      "AND idempotency_key LIKE 'redispatch:%%'", (rid,)).fetchone()
     killed = run["status"] == "CANCELLED" or cfg.stop_file.exists()
     return {"run": {"id": str(rid), "run_code": run.get("run_code"), "status": run["status"]},
             "loop_running": _loop_running(rid), "killed": killed, "layout": cfg.agent_layout,
-            "agents": agent_states(run, bl, fd, calls, ev["age"] if ev else None, killed, rules)}
+            "agents": agent_states(run, bl, fd, calls, ev["age"] if ev else None, killed, rules,
+                                  rd["age"] if rd else None, cfg.agent_layout)}

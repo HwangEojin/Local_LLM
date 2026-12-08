@@ -1677,7 +1677,8 @@ SD5(K=4)·SD6(기본 `classic`)·SD7(생각 모드는 프로파일 옵션)은 �
   2. **진척 기준 종료**(`worker.STAGNANT_STEPS=4`): 작업 안에서 이전 단계들과 내용(sha256)이 같은 응답만 연속 4단계 나오면 `stagnant` 로 작업을 닫는다. 단계 수 상한이 아니라 진척 기준이라 JD1(상한 없음)과 양립. 닫힌 작업의 가설은 S2-4 정산대로 INCONCLUSIVE.
   3. 발견 제안(S2-1)·가설 상태 갱신(S2-4)은 그대로.
 - **생각 모드**: LLM 프로파일에 `think`(true/false) 옵션 추가(`schemas.LLM_PROFILE`, Ollama 요청의 `think` 로 전달, 없으면 모델 기본). 역할별로 다른 프로파일을 지정해 Strategist·Critic 켬 / Operator·Reviewer 끔을 구성한다. **구조화 출력(`format`)과 생각 모드가 DeepSeek-V4-Flash·Qwen3.6 에서 함께 안정적으로 동작하는지는 미확인**(장비 도착 후).
-- **미구현(계획 대비)**: ① Dispatcher 가 INCONCLUSIVE 가설을 새 컨텍스트로 다시 배정 — 지금은 다음 planner 라운드가 HYPOTHESES 를 보고 스스로 판단 ② 별도 Strategist/Dispatcher 코드 분리(현재 Strategist = planner 프롬프트, Dispatcher = 기존 백로그 우선순위) ③ `lease_s` 기본값 재검토 ④ 웹 UI 설정 항목.
+- **Dispatcher 구현(2026-12-09)**: `dispatcher.redispatch`(Python, LLM 없음) — operator 레이아웃에서 INCONCLUSIVE 가설을 원래 작업과 같은 도구·인자의 **새 작업**(Operator 단계 기록이 빈 새 컨텍스트, 우선순위 70, 키 `redispatch:<가설>:<n>`)으로 다시 배정. 가설당 `DISPATCH_MAX=1` 회(CLAUDE.md §6 무한 반복 금지), 정책 판정은 `planner._admit` 그대로, 감사 이벤트 `hypothesis_redispatched`. `planner.plan` 이 호출. 신규 `test_dispatcher.py` 2건. 실제 모델·벤치마크로 재배정이 도움이 되는지는 미확인(측정 2차).
+- **미구현(계획 대비)**: ① (구현함 — 위) ② 별도 Strategist/Dispatcher 코드 분리(현재 Strategist = planner 프롬프트, Dispatcher = 기존 백로그 우선순위) ③ `lease_s` 기본값 재검토 ④ 웹 UI 설정 항목.
 - 검증: 신규 `test_operator_layout.py` 6건(classic 은 정체로 안 끊김 / operator 4단계 정체 종료 / 새 응답이면 계속 / 스키마 필수 / think 전달·프로파일 스키마), 전체 460 통과. 실제 모델·벤치마크 비교(측정 2차)는 미수행 — 나빠지면 채택하지 않는다(S4).
 
 ### S0. 현재 구조 (코드로 확인함, HEAD `1d87628` 기준)
