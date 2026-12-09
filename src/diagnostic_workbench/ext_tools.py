@@ -28,7 +28,6 @@ from urllib.parse import urlsplit
 from audit.models import ToolError, ToolOutput, ToolSpec
 
 _PUBLIC_OAST = ("oast.pro", "oast.live", "oast.site", "oast.online", "oast.fun", "oast.me", "interact.sh")
-_PROXY_ENV = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
 _OOB_PAYLOAD_WAIT_S = 8  # interactsh-client 가 서버에 등록하고 페이로드 주소를 출력할 때까지 기다리는 시간
 _URL = {"type": "string", "pattern": "^https?://", "maxLength": 4096}
 
@@ -58,7 +57,7 @@ NUCLEI_ARGS = {
 
 
 def _clean_env() -> dict:
-    return {k: v for k, v in os.environ.items() if k.lower() not in _PROXY_ENV}
+    return {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}  # W10: npm_config_https_proxy 등 이름에 proxy 가 든 변수 전부
 
 
 def find_exe(cfg, key: str, names: tuple[str, ...]) -> str | None:

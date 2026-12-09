@@ -1,4 +1,7 @@
-from webapi.routers.runs import agent_states
+import pytest
+
+pytest.importorskip("fastapi")  # W10: 웹 의존성이 없으면 건너뜀
+from webapi.routers.runs import agent_states  # noqa: E402
 
 
 def _s(status="RUNNING", bl=None, fd=None, calls=(), ev=None, killed=False, rules=0):

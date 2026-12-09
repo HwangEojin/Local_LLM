@@ -36,11 +36,18 @@ def _ver(s: str) -> tuple:
     return tuple(out)
 
 
+def _is_cloud_tag(model: str) -> bool:
+    m = model.lower()
+    return m.endswith(":cloud") or m.endswith("-cloud")
+
+
 class OllamaClient:
     def __init__(self, cfg: dict, external_api_enabled: bool = False, storage=None, run_id=None):
         if not is_loopback_url(cfg["base_url"]) and not external_api_enabled:
             raise ConfigError(f"로컬이 아닌 LLM 엔드포인트 {cfg['base_url']} 는 거부함 "
                               "(external_api.enabled 가 false 임)")
+        if _is_cloud_tag(cfg["model"]):  # W1: 클라우드 태그는 프롬프트가 Ollama 서버 밖으로 나간다
+            raise ConfigError(f"클라우드 모델 태그 '{cfg['model']}' 는 거부함(프롬프트가 로컬 밖으로 전송됨)")
         self.cfg = cfg
         self.base = cfg["base_url"].rstrip("/")
         self.model = cfg["model"]
@@ -98,8 +105,13 @@ class OllamaClient:
             t0 = time.monotonic()
             request_text = json.dumps(messages, ensure_ascii=False)
             try:
+                options = {"temperature": self.cfg.get("temperature", 0)}
+                if "num_ctx" in self.cfg:  # W1: 없으면 서버 기본(작을 수 있음) — 프롬프트 앞부분이 잘릴 수 있다
+                    options["num_ctx"] = self.cfg["num_ctx"]
                 body = {"model": self.model, "messages": messages, "stream": False, "format": schema,
-                        "options": {"temperature": 0}}
+                        "options": options}
+                if "keep_alive" in self.cfg:
+                    body["keep_alive"] = self.cfg["keep_alive"]
                 if "think" in self.cfg:  # S2-5: 프로파일이 정한 역할별 생각 모드(없으면 모델 기본값 그대로)
                     body["think"] = bool(self.cfg["think"])
                 resp = self._request("/api/chat", body)
@@ -126,9 +138,13 @@ class OllamaClient:
         # API가 보고한 토큰만 저장한다. 수치를 임의로 추정하지 않는다.
         source = "reported" if pt is not None or ct is not None else "unavailable"
         response_text = (resp.get("message") or {}).get("content")
+        extra = {}
+        # W1: 입력 토큰이 num_ctx 에 거의 찼으면 앞부분(system·GOAL·TOOLS)이 잘렸을 수 있다 — 설정한 경우에만 판단 가능
+        if pt is not None and self.cfg.get("num_ctx") and pt >= self.cfg["num_ctx"] - 256:
+            extra["context_saturated"] = True
         self.storage.record_model_call(self.run_id, self.model, purpose, pt, ct, source,
                                        int((time.monotonic() - t0) * 1000), ok, error,
-                                       request_text=request_text, response_text=response_text)
+                                       request_text=request_text, response_text=response_text, **extra)
 
 
 def build_analysis_messages(item: dict, target, evidence: dict, max_chars: int) -> list[dict]:

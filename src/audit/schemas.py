@@ -106,6 +106,9 @@ SETTINGS = {
                 "max_response_bytes": _POS_INT,
                 "max_calls_per_run": _POS_INT,  # 폐기(S2-0): 읽기만 하고 무시 — 기존 settings.json 호환용
                 "max_retries": {"type": "integer", "minimum": 0, "maximum": 5},
+                # W1: 서버 기본 컨텍스트가 작으면 프롬프트 앞부분이 소리 없이 잘린다 — 명시적으로 정할 수 있게 한다
+                "num_ctx": {"type": "integer", "minimum": 512}, "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+                "keep_alive": {"type": "string", "minLength": 1},
             },
         },
         "external_api": {
@@ -312,6 +315,8 @@ LLM_PROFILE = {
         "name": _ID, "kind": {"enum": ["ollama", "claude_cli"]},
         "base_url": {"type": "string", "minLength": 1}, "model": {"type": "string", "minLength": 1},
         "timeout_s": {"type": "integer", "minimum": 1}, "max_retries": {"type": "integer", "minimum": 0},
+        "num_ctx": {"type": "integer", "minimum": 512}, "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+        "keep_alive": {"type": "string", "minLength": 1},  # W1: Ollama 모델 상주 시간(예: "-1", "30m")
         "think": {"type": "boolean"},  # S2-5: Ollama 생각 모드 켜기/끄기(없으면 모델 기본)
         "max_calls_per_run": {"type": "integer", "minimum": 1},
         "max_request_bytes": {"type": "integer", "minimum": 1}, "max_response_bytes": {"type": "integer", "minimum": 1},

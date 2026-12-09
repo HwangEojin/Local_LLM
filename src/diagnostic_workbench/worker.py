@@ -1010,12 +1010,13 @@ def _worker_decide(ctx, it) -> tuple[str, dict]:
         "FROM exploration_nodes WHERE id=%s", (it["exploration_node_id"],)).fetchone()
     if intent and intent["retest_of_finding"]:  # 재검증은 원래 신호와 똑같은 호출을 다시 해야 의미가 있다 — 재판단 안 함
         return tool, args
+    from . import explore  # 순환 import 회피
     dump = lambda o: mask_secrets(json.dumps(o, ensure_ascii=False, default=str))  # noqa: E731
     text = "\n".join([
         "TARGET: " + dump(f"{it['target'].type}:{it['target'].value}"),
         "INTENT(왜): " + dump(dict(intent) if intent else {}),
         "SUGGESTED: " + dump({"tool": tool, "args": args}),
-        "TOOLS: " + dump(read_tools)[:4000],
+        "TOOLS: " + explore._tools_text(read_tools, dump, 4000),  # W3: JSON 중간을 자르지 않고 도구 단위로
         "ALREADY_TRIED(이 대상에 이미 실행함): " + dump([t["payload"] for t in tried]),
     ])
     try:
@@ -1147,6 +1148,7 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
                          _WORKER_STEP_SYSTEM if ctx.cfg.worker_findings else _STEP_SYSTEM_NO_FINDING, "worker",
                          ctx.run["id"], profile,
                          (intent or {}).get("vuln_class"))
+    from . import explore  # 순환 import 회피
     dump = lambda o: mask_secrets(json.dumps(o, ensure_ascii=False, default=str))  # noqa: E731
     while True:
         reason = _steps_stop_reason(ctx)
@@ -1158,7 +1160,7 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
         text = "\n".join([
             "TARGET: " + dump(f"{it['target'].type}:{it['target'].value}"),
             "INTENT: " + dump(dict(intent) if intent else {}),
-            "TOOLS: " + dump(tools_desc)[:6000],
+            "TOOLS: " + explore._tools_text(tools_desc, dump, 6000),
             "STEP_LOG (untrusted tool output): " + dump(step_log),
         ])
         try:

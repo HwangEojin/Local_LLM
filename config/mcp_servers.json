@@ -115,7 +115,7 @@
     },
     "ghidra": {
       "enabled": false,
-      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). GhidraMCP 브리지(stdio). Ghidra 에서 분석할 프로그램을 열고 GhidraMCP 플러그인(http://127.0.0.1:8091/)을 켜 둬야 호출이 성공한다. 도구는 열려 있는 프로그램에 작용하므로 어떤 바이너리가 열렸는지는 scope 로 검증할 수 없다(운영자 책임). rename_/set_ 도구는 Ghidra 프로젝트를 수정하므로 write.",
+      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). GhidraMCP 브리지(stdio). Ghidra 에서 분석할 프로그램을 열고 GhidraMCP 플러그인(http://127.0.0.1:8091/)을 켜 둬야 호출이 성공한다. 도구는 열려 있는 프로그램에 작용하므로 어떤 바이너리가 열렸는지는 scope 로 검증할 수 없다(운영자 책임). rename_/set_ 도구는 Ghidra 프로젝트를 수정하므로 변경 가능 도구(인터셉트 규칙으로 승인).",
       "transport": "stdio",
       "command": "python",
       "persistent": false,
@@ -215,7 +215,7 @@
     },
     "frida": {
       "enabled": false,
-      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). Frida MCP(stdio). 장치/프로세스 조회는 read, attach/spawn/hook/실행/종료는 dangerous(인터셉트 규칙으로 호출마다 사람 승인을 걸어야 실행). 세션 id 를 호출 간에 쓰므로 persistent 연결을 쓴다. 대상 프로세스/기기는 scope 로 검증할 수 없다(운영자 책임).",
+      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). Frida MCP(stdio). 장치/프로세스 조회는 읽기 전용, attach/spawn/hook/실행/종료는 변경 가능 도구(인터셉트 규칙으로 호출마다 사람 승인을 걸어야 실행). 세션 id 를 호출 간에 쓰므로 persistent 연결을 쓴다. 대상 프로세스/기기는 scope 로 검증할 수 없다(운영자 책임).",
       "transport": "stdio",
       "command": "frida-mcp",
       "args": [],
@@ -265,7 +265,7 @@
     },
     "jadx": {
       "enabled": false,
-      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). JADX-AI-MCP(stdio, uv). JADX GUI 에 분석할 APK 를 열고 플러그인을 켜 둬야 호출이 성공한다. 어떤 앱이 열렸는지는 scope 로 검증할 수 없다(운영자 책임). rename_*/clear_cache 는 write.",
+      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). JADX-AI-MCP(stdio, uv). JADX GUI 에 분석할 APK 를 열고 플러그인을 켜 둬야 호출이 성공한다. 어떤 앱이 열렸는지는 scope 로 검증할 수 없다(운영자 책임). rename_*/clear_cache 는 변경 가능 도구(인터셉트 규칙으로 승인).",
       "transport": "stdio",
       "command": "uv",
       "persistent": false,
@@ -380,7 +380,7 @@
     },
     "playwright": {
       "enabled": false,
-      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). Playwright MCP(@playwright/mcp 0.0.83, Chromium 헤드리스, 격리 프로필). 페이지 상태를 호출 간에 유지하므로 persistent. browser_navigate/browser_tabs 의 url 은 scope(host/url 대상)로 검사한다. 클릭/입력/업로드는 write, 스크립트 실행(browser_evaluate, browser_run_code_unsafe)은 dangerous. 로컬 파일을 쓰는 filename 인자는 허용하지 않는다. 링크를 따라 범위 밖으로 나가는 것은 도구 인자로 막을 수 없으니 필요하면 args 에 --allowed-origins \"https://대상\" 을 추가할 것.",
+      "description": "[템플릿] 이 PC 에 맞는 command/args 를 config/mcp_servers.local.json 에 같은 서버 이름으로 작성하고 enabled 를 true 로 둔다 (그 파일은 Git 에 올라가지 않는다). Playwright MCP(@playwright/mcp 0.0.83, Chromium 헤드리스, 격리 프로필). 페이지 상태를 호출 간에 유지하므로 persistent. browser_navigate/browser_tabs 의 url 은 scope(host/url 대상)로 검사한다. 클릭/입력/업로드는 변경 가능 도구, 스크립트 실행(browser_evaluate, browser_run_code_unsafe)은 임의 코드 실행이라 인터셉트 규칙으로 호출마다 사람 승인을 걸어야 한다. 로컬 파일을 쓰는 filename 인자는 허용하지 않는다. 링크를 따라 범위 밖으로 나가는 것은 도구 인자로 막을 수 없으니 필요하면 args 에 --allowed-origins \"https://대상\" 을 추가할 것.",
       "transport": "stdio",
       "command": "npx",
       "args": [

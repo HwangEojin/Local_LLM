@@ -316,7 +316,7 @@ def cmd_run(args):
         if run["llm_agent_models"]:
             print("  에이전트별 모델: " + ", ".join(f"{k}={v}" for k, v in run["llm_agent_models"].items()))
         print(f"  교차 검증: {run['verifier_model']}" if run["verifier_model"]
-              else "  교차 검증: 없음 — LLM 이 혼자 낸 finding 도 바로 확정됩니다")
+              else "  교차 검증: 없음 — LLM 이 낸 finding 은 NEEDS_REVIEW 로 남아 사람이 판정합니다")
         print(f"미리 보기: run plan {run['id']}   시작: run start {run['id']}")
         return 0
     if args.action == "list":

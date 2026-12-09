@@ -42,16 +42,11 @@ artex 가 앞선다. 차이의 핵심은 모델 크기가 아니라 **"LLM 이 �
 
 | ID | 위치 | 문제 | 수정 |
 |---|---|---|---|
-| W1 | `audit/local_model.py:101-102` `structured_chat` | 요청에 `num_ctx`·`keep_alive` 가 없다. 서버 기본 컨텍스트가 작으면 **프롬프트 앞부분(system·GOAL·TOOLS)이 잘리고 꼬리(STEP_LOG)만 남는다**. 오류 없이 품질만 떨어진다. T2 초안이 미커밋 상태 | 프로파일 옵션 `num_ctx`·`temperature`·`keep_alive` 반영(T2). `prompt_eval_count >= num_ctx - 256` 이면 `model_calls` 에 `context_saturated` 기록. 클라우드 태그(`:cloud`) 거부도 같이(T2) |
 | W2 | `worker.py:1046` `_explore_step` | 발췌가 `out.data[:600]` 인데 `http.request` 출력은 상태줄+**헤더**+본문 순서다. 헤더만으로 600바이트가 거의 차서 **planner·worker 가 응답 본문을 못 본다**. FACTS(`explore._context`)도 같은 발췌를 쓴다 | 도구별 발췌 함수: HTTP 는 상태줄 + 선택 헤더(Content-Type·Location·Server·Set-Cookie 이름만) + 본문 앞부분을 예산 분리해 구성. 그 밖의 도구는 지금처럼 |
-| W3 | `worker.py:1018`, `worker.py:1161` | `dump(read_tools)[:4000]`·`dump(tools_desc)[:6000]` 로 **JSON 중간을 자른다**. 뒤쪽 도구(주로 `mcp:*`)가 소리 없이 사라지고 깨진 JSON 이 들어간다. planner 는 이미 도구 단위로 자르는 `explore._tools_text` 를 쓴다 | worker 두 곳도 `_tools_text` 사용 |
 | W4 | `explore.py:359` `_context` → `traces.search_all_worker_traces(status="FAILED", exclude_run=run_id)` | PAST_FAILURES 가 **다른 실행(다른 회사·다른 대상)의 도구 인자**를 프롬프트에 넣는다. 그 프롬프트는 `model_calls.request_text` 로 **이번 실행 기록**에 저장된다. 회사 격리(마이그레이션 0015) 취지와 충돌하고, 무관한 대상이라 노이즈다 | 기본은 같은 실행만. 다른 실행을 쓰려면 같은 `company` + 같은 자산으로 제한하는 설정을 따로 둔다 |
 | W5 | `explore.py:338-345` `_context` 의 `tried` | ALREADY_TRIED 가 `UNION ALL` 3개를 **한도 없이** 넣는다. 실행이 길면 가장 덜 중요한 블록이 컨텍스트를 채운다(W1 과 겹치면 앞부분 잘림) | 대상별 `(tool, worker._near_key)` 로 접어 횟수·마지막 결과만, 원문은 최근 N개 |
-| W6 | `cli.py:319` | "교차 검증: 없음 — LLM 이 혼자 낸 finding 도 바로 확정됩니다" — L(LD1) 이후 사실과 반대다(지금은 `LLM_PROPOSED/NEEDS_REVIEW` 로 남아 사람이 판정) | 문구를 "사람이 판정" 으로 |
-| W7 | `explore.py:4`(모듈 설명), `explore.py:36`·`PROBE_SYSTEM`, `audit/models.py:25` `RISK_LEVELS`, `config/mcp_servers.json` 도구 설명 | 삭제된 위험도 체계(read/write/dangerous) 흔적. 특히 `PROBE_SYSTEM` 은 "read-only 만" 이라고 하지만 실제로는 `http.request` GET/HEAD/OPTIONS 도 허용한다(`worker.is_read_call`). 프롬프트가 **쓸 수 있는 도구를 안 쓰게** 유도한다 | 문구를 실제 규칙(`is_read_call`)대로 고치고 `RISK_LEVELS` 삭제. `mcp_servers.json` 설명은 "인터셉트 규칙으로 승인" 표현으로 |
 | W8 | `policy.py:101` vs `http_tool._send` | 제외 목록이 있을 때 `policy.decide` 는 `getaddrinfo` 로 해석한 주소를 검사하지만, 실제 연결은 urllib 가 **다시 해석**한다. TTL 이 짧은 이름이면 판정과 연결 사이에 다른 주소(제외 주소)로 붙을 수 있다(§8-9 재검증 취지) | `http.request` 는 판정 때 해석한 주소로 직접 연결(Host 헤더·SNI 유지). 업스트림 프록시를 쓰면 프록시가 해석하므로 그 경우의 한계를 README 에 명시. 외부 도구(nmap 등)는 해석된 IP 를 인자로 넘김 |
 | W9 | `worker.py:522` `record_llm_vote` | "같은 실행·같은 모델의 마지막 `model_calls` 행"에 투표를 붙인다 — **순차 실행 전제**. 병렬화(X3) 하면 다른 호출에 잘못 연결된다 | `structured_chat` 이 기록한 `model_calls.id` 를 반환하고 호출자가 명시 전달. X3 보다 먼저 |
-| W10 | `tests/unit/test_agent_status.py`, `tests/unit/test_ext_tools.py:82` vs `ext_tools.py:31` | ① `fastapi` 가 없으면 import 오류(건너뛰기가 아님). ② 테스트는 이름에 `proxy` 가 들어간 모든 환경 변수가 없어야 한다고 보지만 구현은 4개 이름만 지운다 → 환경에 따라 실패(`npm_config_https_proxy` 등) | ① `skipUnless(fastapi)`. ② 구현을 `*proxy*` 전부 제거로 넓힘(테스트 기준이 더 안전) |
 
 ---
 
@@ -141,7 +136,7 @@ artex 가 앞선다. 차이의 핵심은 모델 크기가 아니라 **"LLM 이 �
 
 | 순서 | 작업 | 마이그레이션 | 비고 |
 |---|---|---|---|
-| 1 | W1·W3·W6·W7·W10 | — | 작은 수정, 바로 가능 |
+| 1 | ~~W1·W3·W6·W7·W10~~ | 0036 | **완료 2026-12-09**(부록 A 의 W) |
 | 2 | W2·W4·W5 + Y1 | — | 컨텍스트 품질. 측정 `ctxfix` |
 | 3 | W8 | — | 정책 경로 보강 |
 | 4 | Y2·Y6(분리만, 동작 불변)·Z1·Z2·Z6 | — | 정리. 다음 단계 수정 범위를 줄임 |
@@ -178,7 +173,7 @@ artex 가 앞선다. 차이의 핵심은 모델 크기가 아니라 **"LLM 이 �
 - 두 모델 동시 상주(약 195GB). 구성 B(A 가 느리거나 구조화 출력이 불안정할 때): 역할을 뒤집는다.
 - Ollama 공식 `deepseek-v4-flash` 는 클라우드 태그뿐 — 로컬은 HF GGUF(Ollama 0.31.1 이상). 환각률이 높다는 공개 평가가 있어 Reviewer 를 같은 모델로 두지 않는다.
 
-**T2. 코드 변경** — W1 로 옮김(프로파일 `num_ctx`·`temperature`·`keep_alive`, 클라우드 태그 거부, `think` 는 S2-5 에서 구현됨).
+**T2. 코드 변경** — 구현됨(2026-12-09, 부록 A 의 W): 프로파일 `num_ctx`·`temperature`·`keep_alive`, 클라우드 태그 거부, `context_saturated`.
 
 **T3. 설정**: 프로파일 4개(`ms-dsv4-agent` num_ctx 65536 temp 0.2, `ms-dsv4-worker` temp 0, `ms-qwen27-verify`, `ms-qwen27-fast` num_ctx 32768), `max_response_bytes` 1MB.
 macOS: `sudo sysctl iogpu.wired_limit_mb=237568`(재부팅 시 초기화), `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_MAX_LOADED_MODELS=2`,
@@ -215,3 +210,4 @@ macOS: `sudo sysctl iogpu.wired_limit_mb=237568`(재부팅 시 초기화), `OLLA
 | S | 2026-12-09 | 에이전트 구조 재편: LLM 호출 상한 삭제(S2-0), worker 발견 제안(S2-1), 스킬 분류 태그(S2-2), Coverage critic(S2-3), 가설 원장(S2-4), operator 레이아웃·정체 종료·`think`·Dispatcher 재배정(S2-5), 검증 계획·측정 비교(S4), bench 하네스(S7). 목표 역할 구조(S1)는 `/agents` 화면 기준 | 구현 완료, **측정 미수행**(§6) |
 | U | 2026-12-06 | 시간 기반 신호(대조 있으면 확정·없으면 `RULE_SUSPECTED`), 지연 15초 초과 거부, OOB 토큰 상관 | 완료, 실제 interactsh 미검증 |
 | V | 2026-12-08 | 에이전트 상태 캐릭터 에셋(`web/public/agents/boo`, 생성 스크립트 `tools/boo`) + `/agents` 화면·`agent-status` API. 캐릭터 외형은 고정, 색·소품만 에이전트별 | 완료, 렌더링·진행 중 신호 미확인(X12·O5) |
+| W(1·3·6·7·10) | 2026-12-09 | 프로파일 `num_ctx`·`temperature`·`keep_alive`(설정·프로파일 모두), 입력 토큰이 `num_ctx-256` 이상이면 `model_calls.context_saturated`(0036, num_ctx 설정 시에만 판단), 클라우드 태그(`:cloud`·`-cloud`) 거부(W1/T2); worker 의 TOOLS 블록을 도구 단위로 절단(W3); CLI 교차 검증 문구(W6); 탐색 프롬프트·docstring·`RISK_LEVELS`·MCP 도구 설명의 폐기된 위험도 표현 정리, 부트스트랩 프롬프트를 실제 규칙(`is_read_call`)으로(W7); `fastapi` 없으면 테스트 건너뜀, 외부 도구 환경에서 `*proxy*` 변수 전부 제거(W10). 신규 `test_context_options.py` | 완료(전체 505 테스트 통과, 실제 Ollama 로 `num_ctx` 효과는 미확인) |

@@ -22,8 +22,6 @@ VERDICT_LABELS_KO = {
     Verdict.INCONCLUSIVE: "진단불가",
 }
 
-RISK_LEVELS = ("read", "write", "dangerous")
-
 
 class AuditError(Exception):
     """기본 오류. CLI는 종료 코드 1로 변환한다."""
