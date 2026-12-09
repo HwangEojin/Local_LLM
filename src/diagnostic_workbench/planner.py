@@ -25,13 +25,25 @@ def _propose_checklist_tasks(ctx) -> int:
         (ctx.cfg.max_attempts, run_id, max(0, room))).rowcount
 
 
-def _admit(ctx) -> dict:
-    """PENDING 과 '다시 볼 이유가 있는' BLOCKED(선행 대기, 승인 대기)만 재검사한다. 정책 거부는 그대로 둔다."""
+def _admit(ctx, recheck_approvals: bool = True) -> dict:
+    """PENDING 과 '다시 볼 이유가 있는' BLOCKED(선행 대기, 승인 대기)만 재검사한다. 정책 거부는 그대로 둔다.
+    Y8: recheck_approvals=False 면 승인 대기(ALLOW_WITH_APPROVAL)는 다시 판정하지 않는다 — 승인 이벤트가 있을 때만
+    풀리고, 어차피 실행 시점에 run_tool 이 다시 판정한다. DNS 해석은 이 호출 안에서만 메모한다."""
     conn, stats = ctx.conn, {"ready": 0, "blocked": 0}
+    approval_clause = "OR policy_class='ALLOW_WITH_APPROVAL'" if recheck_approvals else ""
     rows = conn.execute(
         "SELECT * FROM backlog_items WHERE run_id=%s AND (status='PENDING' OR (status='BLOCKED' AND "
-        "(policy_class IS NULL OR policy_class='ALLOW_WITH_APPROVAL'))) ORDER BY priority, created_at",
+        f"(policy_class IS NULL {approval_clause}))) ORDER BY priority, created_at",
         (ctx.run["id"],)).fetchall()
+    ctx.dns_cache = {}
+    try:
+        return _admit_rows(ctx, rows, stats)
+    finally:
+        ctx.dns_cache = None
+
+
+def _admit_rows(ctx, rows, stats) -> dict:
+    conn = ctx.conn
     for item in rows:
         unmet = conn.execute(
             "SELECT count(*) AS n FROM backlog_deps d JOIN backlog_items b ON b.id = d.depends_on_id "
@@ -85,7 +97,7 @@ def plan(ctx) -> dict:
              "enriched": enrich.enqueue(ctx) if ctx.cfg.enrich_enabled else 0,
              "triggered": triggers.evaluate(ctx), "explorations": 0, "redispatched": dispatcher.redispatch(ctx),
              "routed": routing.route(ctx)}  # X2: 관찰 → 프로브 작업(LLM 미호출)
-    stats.update(_admit(ctx))
+    stats.update(_admit(ctx, recheck_approvals="approval" in events or not events))
     conn.commit()
     # 탐색 제안은 체크리스트 작업이 더 남지 않았을 때 시도한다. 체크리스트가 있는 실행은 기존처럼 새
     # 판정/사실/승인 이벤트가 있어야 깨어난다. 체크리스트가 없는 실행(자율 탐색 전용)은 그 조건에 묶이지
@@ -93,7 +105,11 @@ def plan(ctx) -> dict:
     queued = backlog.counts(conn, run_id)
     has_checklist = ctx.run["checklist_version_id"] is not None
     woken = not has_checklist or bool({"verdict", "fact", "evidence", "approval"} & set(events))
-    if ctx.llm and woken and not (queued.get("READY") or queued.get("RUNNING")):
+    # Y3: worker 가 여럿이면 큐가 완전히 빌 때까지 계획이 멈추지 않게, 열린(READY+RUNNING) 작업이 worker 수×2 미만일 때 제안한다.
+    # worker 1 이면 지금과 같다(열린 작업이 하나도 없을 때만).
+    open_n = (queued.get("READY") or 0) + (queued.get("RUNNING") or 0)
+    room = open_n < (ctx.cfg.workers * 2 if ctx.cfg.workers > 1 else 1)
+    if ctx.llm and woken and room:
         stats["explorations"] = explore.propose(ctx)
         if stats["explorations"]:
             stats.update(_admit(ctx))

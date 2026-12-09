@@ -24,7 +24,7 @@ from audit.models import AuditError, PolicyDenied, ToolError, ToolOutput
 from audit.policy import mask_secrets, redact, secret_values
 from audit.verdict import decide, evaluate_rule
 
-from . import backlog, db, evidence, fingerprint, http_tool, hypotheses, normalize, notify, policy, prompts, tools
+from . import backlog, db, evidence, fingerprint, governor, http_tool, hypotheses, normalize, notify, policy, prompts, tools
 
 _LEGACY_TO_DB = {"MANUAL_REVIEW": "NEEDS_REVIEW"}
 _WORKER_PICK_SCHEMA = {
@@ -566,16 +566,17 @@ def run_tool(ctx, it, worker_run_id, step, req_id, tool, args, model_call_id=Non
         return eid, None
     spec, err = ctx.registry[tool], None
     for _ in range(2 if spec.read_only else 1):  # 상태를 바꾸는 도구는 재시도하지 않는다
-        wait = ctx.last_call + ctx.cfg.min_call_interval_ms / 1000 - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        ctx.last_call = time.monotonic()
         started = datetime.now(timezone.utc)
+        host = governor.host_key(spec, d.args)  # X3: 정책 ALLOW 직후·송신 직전 호스트별 거버너(간격·동시성·브레이커)
         try:
-            out = spec.executor(d.args)
+            with governor.slot(host, ctx.cfg.min_call_interval_ms):
+                out = spec.executor(d.args)
             if spec.post:
                 out = spec.post(out, it["target"])
+            governor.report(host, True)
         except ToolError as e:
+            if not isinstance(e, governor.GovernorDenied):
+                governor.report(host, False)
             err = str(e)
             record_invocation(ctx, it, worker_run_id, step, tool, d, "FAILED", model_call_id=model_call_id, started=started, error=err,
                               tool_version=spec.version)

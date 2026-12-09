@@ -69,7 +69,6 @@ unsloth/DeepSeek-V4-Flash-GGUF 토론 #6, Deviad/DeepSeek-V4-Flash-MLX-Q4Q8), an
 
 | ID | 우선 | 기능 | 레퍼런스 | 지금 | 설계 요지 | 손대는 곳 |
 |---|---|---|---|---|---|---|
-| X3 | P1 | **worker 병렬화 + 대상 보호 거버너** | artex `engine.go` workerLoop N, CyberStrike `replay/governor.ts`(토큰 버킷·AIMD·서킷 브레이커·실행당 요청 예산) | worker 1개 순차(S0·I4 결정). `backlog.claim` 은 이미 `SKIP LOCKED` | planner 스레드 1 + worker 스레드 N(각자 DB 연결). 깨우기는 `LISTEN/NOTIFY`(Y5). 호스트별 거버너를 `run_tool` 의 정책 ALLOW 직후·송신 직전에. 거버너 오류는 송신 안 함(§8-4). **W9 완료(2026-12-09), XD1 결정 필요** | `coordinator.py`, 새 `governor.py`, `worker.run_tool`. **Mac 기준 재설계(2026-12-09)**: 도구 실행 병렬도(worker N)와 LLM 호출 병렬도(X15 슬롯 1~2)를 분리 — worker 가 LLM 을 부를 때는 X15 스케줄러를 거쳐 같은 작업은 같은 슬롯으로(캐시 보존). Y3·Y4·Y8 와 같이 |
 | X4 | P1 | **재전송 검증 + 영향 판정기** | CyberStrike `inspection/verification.ts`(재전송 토큰 없이는 전이 거부), `impact-oracle.ts`(proven/downgraded/insufficient) | `RULE_CONFIRMED` 는 응답 1건 패턴. LLM 교차 검증은 **같은 증거를 다른 모델이 다시 읽는 것**이라 재현을 보지 않음 | 확정 전에 원 요청을 재전송해 같은 판정이 재현될 때만 CONFIRMED 후보. 클래스별 영향 조건(외부로 가는 실제 리다이렉트, 실행 증거 없는 반사 XSS 는 강등, 권한 취약점은 다른 신원의 거부 대조 필요)으로 **강등만** 가능. 사람 최종 승인은 그대로. XD2 결정 필요 | 새 `oracle.py`, `worker._create_finding`·`promote_llm_proposed` 경로 |
 | X5 | P1 | **다중 계정 권한 테스트** | CyberStrike `access_probe`(교차 신원 BAC/IDOR/BOLA/BFLA), I1 P1 | `auth_sessions.json` 세션은 있으나 신원 간 대조 판정 없음 | X1 `probe.access`: 같은 요청을 세션 A/B/무인증으로 보내 상태·본문 차이로 판정. 세션은 기존 `http_tool.SessionStore` | `probes.py`, `signals.py` 에 권한 분류 추가 |
 | X6 | P1 | **PoC 재현 패키지 내보내기** | artex `finding_traffic_export`, I1 P1 | 증거는 있으나 묶음 내보내기 없음 | finding 1건 → 원시 요청·curl·응답 발췌·증거 SHA-256·재현 절차 Markdown/ZIP. G5 출처 체인 API 재사용 | `reporting.py`, `webapi/routers/findings.py` |
@@ -94,12 +93,9 @@ unsloth/DeepSeek-V4-Flash-GGUF 토론 #6, Deviad/DeepSeek-V4-Flash-MLX-Q4Q8), an
 |---|---|---|---|---|
 | Y1 | LLM 메시지 구조 (`worker._continue_steps`, `explore.propose`) | 단계마다 `TARGET+INTENT+TOOLS+STEP_LOG` 문자열 하나를 새로 만든다. **정정(2026-12-09)**: STEP_LOG 는 끝에 항목이 붙는 형태라 직전 요청과 앞부분이 거의 같고, 같은 모델 연속 호출이면 런타임이 이미 KV 캐시를 재사용한다 — prefill 이 크게 준다는 처음 서술은 과장 | 고정 앞부분 + 단계 결과를 assistant/tool 턴으로 덧붙이는 구조로. 실제 이득은 ① 모델이 자기 이전 결정을 이력으로 봐서 흐름이 일관 ② 병렬화(X3)·다른 호출 끼어들기 이후에도 슬롯 고정(X15)과 함께 캐시 단위 유지. **X17 에 흡수** | 일관성·캐시 유지 |
 | Y2 | `worker._worker_decide` | 탐색 작업마다 1단계 전에 "제안을 그대로 쓸지" LLM 호출 1회. read 전용 제안일 때만 동작 | 1단계부터 `_continue_steps` 루프가 SUGGESTED 를 보고 고르게 통합 | 작업당 LLM 호출 1회 절감, 코드 경로 하나 제거 |
-| Y3 | `planner.py:91` 탐색 제안 조건 | READY/RUNNING 이 하나라도 있으면 탐색 제안을 안 한다. 직렬 구조에선 맞지만 병렬화하면 **큐가 빌 때까지 계획이 멈춤** | "열린 탐색 작업 수 < 목표치(worker 수 × 2)" 로. X3 와 같이 | 파이프라인 정지 방지 |
-| Y4 | 큐 우선순위 (`backlog.claim ORDER BY priority`) | 탐색 80, 재배정 70 고정 | 신호 강도(규칙 확정 > 의심 > 없음)·가설 상태·자산 미접촉 여부로 점수. X2 라우터 작업이 LLM 제안보다 먼저 | 같은 시간에 커버리지 증가 |
 | Y5 | 깨우기 (`coordinator._wait_for_wake`, `db.notify_change`) — **X2 Event Router 와 같이 진행** | 0.5초마다 `change_events` 와 `runs.status` 를 조회 | `notify_change` 에 `pg_notify('run_<id>', kind)` 추가, 대기는 `LISTEN` + 타임아웃(하트비트). `change_events` 는 감사·복구용으로 유지 | DB 폴링 제거, 반응 지연 감소 |
 | Y6 | `worker.py`(1,255줄)와 순환 import | 단계 루프·신호 승격·finding CRUD·재검증·자산 관찰이 한 파일. `runs↔explore↔worker` 순환으로 지연 import 7곳(`worker.py:95,1000,1104,1122`, `explore.py:349`, `prompts.py:156` 등). `explore.llm_for` 와 `worker._llm_for` 중복 | `steps.py`(단계 루프), `promotion.py`(신호→발견), `findings.py`(finding 생성·이력·재검증)로 분리. LLM 팩토리·도구 메뉴(`visible_tools`, `tool_overrides`)는 새 `agentctx.py` 로 모아 순환 제거 | 수정 범위 축소, 테스트 격리 |
 | Y7 | `dispatcher.redispatch` | 가설마다 쿼리 1회(N+1). 재배정 작업의 1단계가 원 작업과 **같은 요청을 다시 보낸다**(같은 tool+args) | 조인 1회로. 재배정 1단계는 기존 증거를 STEP_LOG 1단계로 재사용하고 송신 생략 | 대상 요청 절약, 의미 동일 |
-| Y8 | `planner._admit` | 계획 주기마다 PENDING·승인 대기 항목 전부를 `policy.decide` 로 다시 판정. 제외 목록이 있으면 매번 DNS 조회 | 승인 대기 항목은 `approval` 이벤트가 있을 때만 재판정. DNS 는 한 주기 안에서만 메모(주기 넘어 캐시하지 않음 — W8 취지) | 계획 주기 시간 감소 |
 | Y9 | 시간 예산 (`coordinator.py:116`) | `run start` 할 때마다 `timeout_s` 를 새로 잰다 — 재개하면 총 실행 시간이 예산을 넘을 수 있다 | 실행 누적 시간 기준으로 바꿀지 YD1 로 결정 | §5 "최대 실행 시간" 과 일치 |
 
 ---
@@ -162,7 +158,7 @@ unsloth/DeepSeek-V4-Flash-GGUF 토론 #6, Deviad/DeepSeek-V4-Flash-MLX-Q4Q8), an
 | 5 | ~~W8~~ | — | **일부 완료 2026-12-09**(부록 A 의 W8). 남은 것: 외부 도구(nmap 등)에 해석된 IP 전달, 로그인 요청 핀, README 한계 명시 |
 | 6 | Y2·Y6(분리만, 동작 불변)·~~Z1·Z2·Z6~~ | — | **Z1·Z2·Z6 완료 2026-12-09**(부록 A 의 Z). Y2·Y6 은 남음 — Y2 는 1단계 선택 폴백(§7)·승인 묶인 제안 유지를 보존하며 `_continue_steps` 에 합쳐야 하고, Y6 은 순환 import 해소(`agentctx.py`)가 먼저라 각각 따로 진행 |
 | 7 | ~~X1·X2~~(+Y5 Event Router) | — | **일부 완료 2026-12-09**(부록 A 의 X1·X2). 남은 것: `probe.access`·`probe.session`(X5), POST·JSON 프로브, 클래스 확대, Y5(`LISTEN/NOTIFY`), 라우팅 규칙 표 확장. 측정 `+probe` 미수행 |
-| 8 | 9 | X3·Y3·Y4·Y8 | — | XD1 결정 후. 측정 `+parallel` |
+| 8 | 9 | ~~X3·Y3·Y4·Y8~~ | — | **일부 완료 2026-12-09**(부록 A 의 X3). XD1 은 제안 기본값(착수, 기본 worker 1)으로 진행. 남은 것: 작업→LLM 슬롯 고정(X15), 요청 예산·AIMD 거버너, Y4 의 신호 강도·가설 상태 점수, 측정 `+parallel`(worker 1 vs 3) |
 | 10 | X17 | 대화 기록 테이블 | XD5 결정 후. 측정 `+harness` |
 | 11 | X4·X6·X5 | 필요 시 findings 열 | 측정 `+oracle` |
 | 12 | X18 1단계 | `vector` 확장, 지식 테이블 | XD6. 측정 `+knowledge` |
@@ -204,8 +200,7 @@ unsloth/DeepSeek-V4-Flash-GGUF 토론 #6, Deviad/DeepSeek-V4-Flash-MLX-Q4Q8), an
 | LLM 런타임 / Model Router | `audit/local_model.OllamaClient`, `llm_profiles`, 역할별 모델 | 부분 | X15 |
 | 컨텍스트 조립 | `explore._context`, `worker._continue_steps` | 부분 | X16 |
 | Policy Engine | `policy.decide`, `audit.policy`, 인터셉트 규칙, 승인 | 있음 | W8 |
-| 대상 보호(Host Governor) | 없음(지연 15초 상한·반복 차단만) | 없음 | X3 |
-| Tool Execution 기록 | `worker.run_tool`, `tool_invocations` | 있음 | X21 |
+| 대상 보호(Host Governor) | 없음(지연 15초 상한·반복 차단만) | 없음 | Tool Execution 기록 | `worker.run_tool`, `tool_invocations` | 있음 | X21 |
 | Tool Platform (Registry·Adapter·MCP) | `runs.registry`·`ToolSpec`, `tools`·`ext_tools`·`http_tool`, `audit/mcp_client`, `admin_mcp`(조회·운영자 등록) | 있음 | X20 |
 | Result Normalizer | `evidence`, `worker._observe_assets`, `signals` | 부분 | **X14** |
 | Evidence & Finding | `evidence`, `signals`, `fingerprint`, 교차 검증, 사람 검토 | 있음 | X4·X5·X6 |
@@ -314,3 +309,4 @@ macOS: `sudo sysctl iogpu.wired_limit_mb=237568`(재부팅 시 초기화), `OLLA
 | Z(1·2·6) | 2026-12-09 | `autonomy` 입력·표시 제거(CLI·API·웹·README, `runs.autonomy` 컬럼은 보존, ZD1 기본값); 폐기 키 `max_calls_per_run`·`min_severity` 를 스키마에서 삭제하고 `config.load_json` 이 읽을 때 버림 + `doctor` 가 남은 키 경고; `prompts.set`→`set_prompt`. `test_autonomy_binary.py` 삭제(인터셉트 강제 승인은 `test_intercept_rules.py` 가 확인) | 완료(전체 518 테스트 통과, `tsc` 통과, 웹 화면 렌더링 미확인) |
 | X1·X2(일부) | 2026-12-09 | 프로브 = `http.request` 호출 목록(`probes.py`: 베이스라인 + SQLI 참/거짓/오류 + XSS 반사 + SSTI 큰 곱, GET 쿼리 매개변수, 식별자 후보 먼저·엔드포인트당 3개). 새 도구가 아니라 worker `_run_probe` 가 호출마다 `_explore_step`(→`run_tool`→`policy.decide`→증거→`signals` 판정)로 보내 단일 정책 경로·출처 체인 유지, finding 이 나오면 조기 종료·연속 실패 2회·정책 거부 시 중단. `routing.py`: 관찰(`endpoint.url`)에서 (엔드포인트, 매개변수)마다 우선순위 60 작업을 LLM 없이 배정(`idempotency_key=probe:…`, 주기당 10건, 프로브 자신의 fact 는 제외), `planner.plan` 에서 호출, 사전 판정은 `_admit` 의 호출 목록 전체. 부수 수정: `signals.classify_payload`·`verify_xss` 가 URL 인코딩된 페이로드를 못 보던 문제. `test_probe_routing.py` | 완료(전체 522 테스트 통과). 실제 대상·실제 서버 응답 미검증, 가짜 `http.request` 로 시험. 조기 종료 판정은 `finding_evidence` 연결에 의존 |
 | X9 | 2026-12-09 | 가설 payload 에 `depends_on_hypothesis`·`required_facts`(타입 있는 관찰 명세) 추가, 탐색 제안 스키마에 같은 선택 필드(`explore-5`). `planner._admit` 이 선행 가설이 SUPPORTED 이고 필요한 관찰이 fact 에 실제 있을 때만 READY 로 풀고 아니면 사유와 함께 BLOCKED(`hypotheses.unmet`·`fact_matches`, Python 판정). 존재하지 않는 선행 id·가설 원장을 안 쓰는 구성(critic·`hypotheses` 꺼짐)에서의 선행 조건은 제안 자체를 거부(게이트 없이 실행 방지). HYPOTHESES 프롬프트에 id 노출 | 완료(전체 통과). 실제 모델이 이 필드를 잘 쓰는지·`completion_condition` 별도 필드는 미구현(완료는 관찰 존재로 판정) |
+| X3(일부)·Y3·Y4(일부)·Y8 | 2026-12-09 | 신규 `governor.py`: 호스트별 호출 간격(`min_call_interval_ms`, 기존 ctx 전체 간격을 호스트별로)·동시 송신 2·서킷 브레이커(연속 실패 5회 → 60초 송신 안 함, 거버너 오류·브레이커는 송신 전 거부), `worker.run_tool` 의 정책 ALLOW 직후·송신 직전. `workers` 설정(기본 1): N>1 이면 `coordinator._helper_worker` 스레드 N-1(자기 DB 연결·컨텍스트·LLM 클라이언트, 모든 실행은 `worker.execute→run_tool→policy.decide`), 메인 스레드가 계획·종료 판정, 다른 worker 가 RUNNING 이면 NO_WORK 로 끝내지 않음, 종료 시 join(Y3: 열린 작업 < worker×2 일 때 탐색 제안, worker 1 이면 기존과 동일). Y8: `_admit` 이 승인 이벤트 없으면 승인 대기 항목을 재판정하지 않고 DNS 해석은 한 호출 안에서만 메모. Y4: 미접촉 자산 제안 75·식별자 매개변수 프로브 55. `test_governor.py`·`test_parallel_workers.py` | 완료(전체 531 테스트 통과). 실제 병렬 진단·대상 부하·`+parallel` 측정 미수행, worker>1 의 전체 `run_loop` 종단 시험 없음(helper 스레드 단위만) |

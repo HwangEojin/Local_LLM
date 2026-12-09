@@ -26,6 +26,7 @@ WORKBENCH = {
         "exclude": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "lease_s": _POS, "max_attempts": _POS, "approval_ttl_h": _POS,
         "min_call_interval_ms": {"type": "integer", "minimum": 0},
+        "workers": {"type": "integer", "minimum": 1, "maximum": 8},  # X3: 병렬 worker 스레드 수(기본 1 = 지금 동작)
         "nmap_path": {"type": "string", "minLength": 1},
         "testssl_path": {"type": "string", "minLength": 1},
         "enrich_enabled": {"type": "boolean"},  # 기본 꺼짐: 켜면 매 계획 주기마다 host/url 자산에
@@ -75,6 +76,7 @@ class Config:
     coverage_reviews_max: int = 2  # S2-3 SD4. 0 = Coverage critic 끔
     worker_findings: bool = True   # S2-1. 끄면 worker 단계 스키마·프롬프트에서 finding 이 빠진다
     hypotheses: bool = True        # S2-4. 끄면 가설 원장을 만들지도 planner 에 보이지도 않는다
+    workers: int = 1               # X3: 1 이면 coordinator 가 직접 실행(지금 동작), N>1 이면 보조 worker 스레드 N-1 개
 
     @property
     def stop_file(self) -> Path:  # 전체 중지 스위치: 이 파일이 있으면 모든 도구 호출을 거부한다
@@ -116,7 +118,8 @@ def load(home: str | None) -> Config:
                   wb.get("enrich_enabled", False), audit_config.load_intercept_rules(root),
                   wb.get("upstream_proxy"), wb.get("multi_step_tasks", True),
                   {k: wb[k] for k in _EXT_TOOL_KEYS if k in wb}, wb.get("agent_layout", "classic"),
-                  wb.get("coverage_reviews_max", 2), wb.get("worker_findings", True), wb.get("hypotheses", True))
+                  wb.get("coverage_reviews_max", 2), wb.get("worker_findings", True), wb.get("hypotheses", True),
+                  wb.get("workers", 1))
 
 
 def validate_budget(budget: dict) -> dict:

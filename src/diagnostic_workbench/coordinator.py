@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import socket
+import threading
 import time
 
 from audit.models import AuditError
@@ -61,6 +62,10 @@ def _wait_for_wake(ctx, conn, run_id, cfg, name, deadline, log):
             item = backlog.claim(conn, run_id, name, cfg.lease_s)
             if item is not None:
                 return item, None
+            if heartbeat_due and backlog.counts(conn, run_id).get("RUNNING"):
+                heartbeat_at = time.monotonic() + _HEARTBEAT_S  # 다른 worker 가 실행 중 — 그 결과가 새 일을 만들 수 있다
+                debounce_until = None
+                continue
             if heartbeat_due:
                 item = _coverage_review(ctx, conn, run_id, cfg, name, log)
                 if item is not None:
@@ -87,6 +92,30 @@ def _coverage_review(ctx, conn, run_id, cfg, name, log):
         planner._admit(ctx)
     conn.commit()
     return backlog.claim(conn, run_id, name, cfg.lease_s)
+
+
+def _helper_worker(cfg, run, name, use_llm, deadline, stop_evt, log):
+    """X3: 보조 worker 스레드. 자기 DB 연결·컨텍스트·LLM 클라이언트를 가지고 READY 작업을 점유해 실행한다 — 모든 도구
+    호출은 worker.execute → run_tool → policy.decide 한 경로(CLAUDE.md §4). 계획·종료 판정은 메인 스레드만 한다."""
+    conn = db.connect(cfg.dsn)
+    try:
+        ctx = build_context(cfg, conn, run)
+        ctx.deadline = deadline
+        if use_llm:
+            ctx.llm = explore.make_llm(ctx)
+        while not stop_evt.is_set():
+            if _stop_reason(conn, run["id"], cfg, deadline):
+                break
+            item = backlog.claim(conn, run["id"], name, cfg.lease_s)
+            if item is None:
+                stop_evt.wait(_POLL_S)
+                continue
+            status = worker.execute(ctx, item, name)
+            log(f"  [{status:<12}] {item['kind']:<11} {item['reason'][:90]}  ({name})")
+    except Exception as e:  # 보조 worker 의 실패가 실행 전체를 죽이지 않게 — 메인 스레드가 계속한다
+        log(f"  보조 worker {name} 종료: {type(e).__name__}: {e}")
+    finally:
+        conn.close()
 
 
 def _set_status(conn, run_id, status, reason=None, ended=False):
@@ -116,6 +145,12 @@ def run_loop(cfg, conn, run: dict, log=print) -> dict:
     deadline = time.monotonic() + run["budget"]["timeout_s"]  # ponytail: 'run start' 한 번 기준의 시간 예산
     ctx.deadline = deadline
     stop, first = None, True
+    stop_evt = threading.Event()
+    helpers = [threading.Thread(target=_helper_worker, daemon=True, name=f"{name}#{i}",
+                                args=(cfg, run, f"{name}#{i}", bool(run["use_llm"]), deadline, stop_evt, log))
+               for i in range(1, cfg.workers)]
+    for t in helpers:
+        t.start()
     try:
         while True:
             if conn.execute("SELECT status FROM runs WHERE id=%s", (run_id,)).fetchone()["status"] == "CANCELLED":
@@ -154,6 +189,10 @@ def run_loop(cfg, conn, run: dict, log=print) -> dict:
                      "WHERE run_id=%s AND status='RUNNING' AND lease_owner=%s", (run_id, name))
         _set_status(conn, run_id, "PAUSED", "운영자가 중단함")
         raise
+    finally:
+        stop_evt.set()
+        for t in helpers:
+            t.join()
     c = backlog.counts(conn, run_id)
     waiting = conn.execute("SELECT count(*) AS n FROM backlog_items WHERE run_id=%s AND status='BLOCKED' "
                            "AND policy_class='ALLOW_WITH_APPROVAL'", (run_id,)).fetchone()["n"]

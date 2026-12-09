@@ -429,7 +429,8 @@ class RunContext:
     targets: dict             # asset_id -> Target (지금의 scope.json 에도 그대로 있는 대상만)
     target_ids: dict          # asset_id -> scope target_id
     llm: object = None
-    last_call: float = 0.0    # 마지막 도구 호출 시각(monotonic), 호출 간격 제한용
+    last_call: float = 0.0    # (미사용 — 호출 간격은 governor 가 호스트별로 건다)
+    dns_cache: dict | None = None  # Y8: planner._admit 한 주기 안에서만 쓰는 DNS 해석 메모
     deadline: float | None = None  # 벽시계 마감(monotonic). coordinator.run_loop 가 채운다 — 작업 안 단계 루프(J)도 본다
 
 

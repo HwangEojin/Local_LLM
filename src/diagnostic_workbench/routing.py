@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from . import db, probes
 
 _PRIORITY = 60  # 탐색 제안(80)·재배정(70)보다 먼저 — 규칙으로 정한 일이라
+_PRIORITY_ID = 55  # Y4: 식별자 매개변수(IDOR·SQLi 후보)는 더 먼저
 PER_CYCLE_MAX = 10  # 한 계획 주기에 만드는 프로브 작업 상한(큐가 한꺼번에 불어나지 않게)
 
 
@@ -50,7 +51,7 @@ def route(ctx) -> int:
                 conn.execute(
                     "INSERT INTO backlog_items (run_id, kind, exploration_node_id, asset_id, priority, idempotency_key, "
                     "reason, payload, max_attempts) VALUES (%s,'exploration',%s,%s,%s,%s,%s,%s,1)",
-                    (run_id, intent, r["asset_id"], _PRIORITY, key, f"라우터: {u.path} ?{param} 프로브"[:300],
+                    (run_id, intent, r["asset_id"], _PRIORITY_ID if param in (o.get("id_params") or []) else _PRIORITY, key, f"라우터: {u.path} ?{param} 프로브"[:300],
                      Jsonb({"tool": "http.request", "args": calls[0], "probe": {"param": param, "calls": calls}})))
                 made += 1
     if made:

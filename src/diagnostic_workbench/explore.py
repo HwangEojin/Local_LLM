@@ -638,8 +638,8 @@ def propose(ctx, critic: bool = False) -> int:
             "WHERE an.evidence_id = ANY(%s::uuid[]) ON CONFLICT DO NOTHING", (node, run_id, sorted(cited)))
         item_id = conn.execute(
             "INSERT INTO backlog_items (run_id, kind, exploration_node_id, asset_id, priority, idempotency_key, "
-            "reason, payload, max_attempts) VALUES (%s,'exploration',%s,%s,80,%s,%s,%s,1) RETURNING id",
-            (run_id, node, asset_id, key, mask_secrets(p["rationale"])[:300],
+            "reason, payload, max_attempts) VALUES (%s,'exploration',%s,%s,%s,%s,%s,%s,1) RETURNING id",
+            (run_id, node, asset_id, _proposal_priority(conn, run_id, asset_id), key, mask_secrets(p["rationale"])[:300],
              Jsonb({"tool": p["tool"], "args": p["args"]}))).fetchone()["id"]
         accepted_item_ids[idx] = item_id
         dep_idx = p.get("depends_on")
@@ -661,6 +661,13 @@ def propose(ctx, critic: bool = False) -> int:
     if q:
         _ask_question(ctx, goal, q, assets)
     return accepted
+
+
+def _proposal_priority(conn, run_id, asset_id) -> int:
+    """Y4: 아직 한 번도 건드리지 않은 자산의 제안을 조금 먼저(75), 나머지는 기본(80). 값이 작을수록 먼저."""
+    touched = conn.execute("SELECT 1 FROM tool_invocations WHERE run_id=%s AND asset_id=%s LIMIT 1",
+                           (run_id, asset_id)).fetchone()
+    return 80 if touched else 75
 
 
 def _ask_question(ctx, goal, q: dict, assets: dict) -> None:

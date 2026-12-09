@@ -97,8 +97,14 @@ def decide(ctx, tool: str, args, asset_id) -> Decision:
             return Decision(DENY, f"제외 대상 '{hit}' 에 해당함: {value}", clean)
         if cfg.exclude and target.type != "path" and not (i == 0 and range_target):  # 이름은 범위 안이어도 해석된 주소가 차단 주소일 수 있다
             host = urlsplit(value).hostname if "://" in value else value
+            cache = getattr(ctx, "dns_cache", None)  # Y8: _admit 한 주기 안에서만 메모(주기를 넘기거나 실행 시점엔 안 씀 — W8)
             try:
-                addrs = {a[4][0] for a in socket.getaddrinfo(host, None)}
+                if cache is not None and host in cache:
+                    addrs = cache[host]
+                else:
+                    addrs = {a[4][0] for a in socket.getaddrinfo(host, None)}
+                    if cache is not None:
+                        cache[host] = addrs
             except OSError:
                 return Decision(NEEDS_SCOPE_CONFIRMATION, f"'{host}' 의 주소를 해석할 수 없어 제외 대상 여부를 확인하지 못함", clean)
             hit = next((ex for a in sorted(addrs) if (ex := _excluded(a, cfg.exclude))), None)
