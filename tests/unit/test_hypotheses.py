@@ -3,7 +3,9 @@ import json
 import unittest
 
 from audit.models import ConfigError, ToolOutput, ToolSpec
-from diagnostic_workbench import config, db, explore, hypotheses, runs, worker
+from psycopg.types.json import Jsonb
+
+from diagnostic_workbench import config, db, explore, hypotheses, planner, runs, worker
 
 
 class _LLM:
@@ -79,6 +81,54 @@ class HypothesisTest(unittest.TestCase):
         self.assertEqual(self._state(h["id"]), "TESTING")
         hypotheses.settle_after_task(self.conn, run["id"], intent)  # 연결된 발견 없음
         self.assertEqual(self._state(h["id"]), "INCONCLUSIVE")
+
+    def _task(self, run, asset, h_kwargs, key):
+        """가설(h_kwargs) + 그 가설이 만든 PENDING 탐색 작업 하나."""
+        intent = self.conn.execute("INSERT INTO exploration_nodes (run_id, kind, origin, payload) VALUES (%s,'intent','llm','{}') "
+                                   "RETURNING id", (run["id"],)).fetchone()["id"]
+        h = hypotheses.add(self.conn, run["id"], vuln_class="OTHER", statement="x", asset_id=asset, intent_id=intent,
+                           **h_kwargs)
+        item = self.conn.execute(
+            "INSERT INTO backlog_items (run_id, kind, exploration_node_id, asset_id, priority, idempotency_key, reason, "
+            "payload, max_attempts) VALUES (%s,'exploration',%s,%s,80,%s,'t',%s,1) RETURNING id",
+            (run["id"], intent, asset, key, Jsonb({"tool": "test.probe", "args": {}}))).fetchone()["id"]
+        return h, item
+
+    def _status(self, item):
+        r = self.conn.execute("SELECT status, blocked_reason FROM backlog_items WHERE id=%s", (item,)).fetchone()
+        return r["status"], r["blocked_reason"]
+
+    def test_task_waits_for_prerequisite_hypothesis_and_required_fact(self):
+        """X9: 선행 가설이 SUPPORTED 가 되고 필요한 관찰이 실제로 있을 때만 작업이 READY 가 된다(Python 판정)."""
+        run, ctx, asset, eid = self._setup()
+        ctx.registry["test.probe"] = ToolSpec("test.probe", True, {}, {}, lambda a: ToolOutput(b"{}", "t/1"))
+        a, _ = self._task(run, asset, {}, "x9-a")
+        spec = {"type": "set_cookie", "name": "sid"}
+        b, item = self._task(run, asset, {"depends_on": a, "required_facts": [spec]}, "x9-b")
+        planner._admit(ctx)
+        st, why = self._status(item)
+        self.assertEqual(st, "BLOCKED")
+        self.assertIn("선행 가설", why)
+        hypotheses.transition(self.conn, run["id"], a, "TESTING")
+        hypotheses.transition(self.conn, run["id"], a, "SUPPORTED", [eid], "확인")
+        planner._admit(ctx)
+        self.assertIn("필요한 관찰", self._status(item)[1])  # 가설은 충족, 관찰은 아직
+        fact = self.conn.execute(
+            "INSERT INTO exploration_nodes (run_id, kind, state, origin, payload) VALUES (%s,'fact','RECORDED','worker',%s) "
+            "RETURNING id", (run["id"], Jsonb({"observations": [{"type": "set_cookie", "name": "sid", "flags": []}]}))
+        ).fetchone()["id"]
+        planner._admit(ctx)
+        self.assertEqual(self._status(item)[0], "READY")
+        self.assertTrue(hypotheses.fact_matches(self.conn, run["id"], {"type": "set_cookie", "name": "sid"}))
+        self.assertFalse(hypotheses.fact_matches(self.conn, run["id"], {"type": "redirect", "offsite": True}))
+
+    def test_unknown_prerequisite_id_rejects_the_proposal(self):
+        run, ctx, asset, eid = self._setup()
+        ctx.registry["test.probe"] = ToolSpec("test.probe", True, {}, {}, lambda a: ToolOutput(b"{}", "t/1"))
+        ctx.llm = _LLM([{"rationale": "r", "expected_evidence": "x", "stop_condition": "x", "target_id": "baseline-demo",
+                         "tool": "test.probe", "args": {}, "based_on_evidence_ids": [eid],
+                         "depends_on_hypothesis": "00000000-0000-0000-0000-000000000000"}])
+        self.assertEqual(explore.propose(ctx), 0)  # 게이트 없이 실행되지 않는다
 
 
 if __name__ == "__main__":

@@ -148,6 +148,9 @@ def retry_item(conn, run: dict, item: dict, operator: str, reason: str) -> None:
 def calls(it: dict) -> list[tuple[str, str, dict]]:
     """이 작업이 수행할 도구 호출 목록: (요구사항 id, 도구, 인자)."""
     if it["kind"] == "exploration":
+        probe = it["payload"].get("probe")
+        if probe:  # X1: 프로브는 호출 목록 전체를 사전 판정한다
+            return [("explore", "http.request", a) for a in probe["calls"]]
         return [("explore", it["payload"]["tool"], it["payload"]["args"])]
     body = it["body"]
     if not is_applicable(body, it["target"]) or body["item_status"] != "complete":
@@ -1042,11 +1045,11 @@ def _worker_decide(ctx, it) -> tuple[str, dict]:
     return out["tool"], out["args"]
 
 
-def _explore_step(ctx, it, wr, step_no, tool, args, model_call_id=None):
+def _explore_step(ctx, it, wr, step_no, tool, args, model_call_id=None, extra=None):
     """탐색 단계 하나: run_tool(단일 정책 경로) → fact 노드(같은 intent 에서 yields) → 결정론적 신호 판정.
     단계마다 따로 fact·출처 체인이 남아 G5 provenance·H2 실행 비교·G1 중복 제거가 그대로 적용된다."""
     eid, out = run_tool(ctx, it, wr, step_no, "explore", tool, args, model_call_id)
-    payload = {"tool": tool, "success": out is not None, "step": step_no}
+    payload = {"tool": tool, "success": out is not None, "step": step_no, **(extra or {})}
     if out is not None:  # 발췌는 다음 계획의 참고 자료다(신뢰할 수 없는 데이터, 비밀 값은 가린다)
         # K: 세션 쿠키·토큰·자격 증명처럼 이 프로세스가 아는 비밀 값은 패턴에 안 걸려도 그대로 가린다
         secrets = http_tool.store_for(ctx.cfg).known_secrets()
@@ -1241,7 +1244,33 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
     return any_ok
 
 
+def _run_probe(ctx, it, wr) -> tuple[str, str | None]:
+    """X1: 결정론 프로브. 호출 목록(베이스라인 → 변형)을 LLM 없이 차례로 `_explore_step`(→ run_tool 단일 정책 경로,
+    증거 저장, `signals` 사후 판정)에 보낸다. 정책 비허용이면 즉시 멈추고, 연속 실패 2회에서 멈추며(§6),
+    변형이 finding 을 만들면 남은 변형은 보내지 않는다(조기 종료). 대상 요청 속도는 run_tool 의 호출 간격이 지킨다."""
+    probe, ok, failures = it["payload"]["probe"], False, 0
+    for step, args in enumerate(probe["calls"], 1):
+        if _steps_stop_reason(ctx):
+            break
+        eid, out, _ = _explore_step(ctx, it, wr, step, "http.request", args, extra={"probe": True})
+        if out is not None:
+            ok, failures = True, 0
+            if step > 1 and ctx.conn.execute("SELECT 1 FROM finding_evidence WHERE evidence_id=%s", (eid,)).fetchone():
+                break
+            continue
+        if _step_status(ctx, it, step) == "SKIPPED":
+            break
+        failures += 1
+        if failures >= 2:
+            break
+    ctx.conn.execute("UPDATE exploration_nodes SET state=%s WHERE id=%s",
+                     ("DONE" if ok else "FAILED", it["exploration_node_id"]))
+    return ("SUCCEEDED", None) if ok else ("FAILED", "프로브 요청 실패 또는 정책 거부")
+
+
 def _run_exploration(ctx, it, wr) -> tuple[str, str | None]:
+    if it["payload"].get("probe"):
+        return _run_probe(ctx, it, wr)
     hypotheses.start_for_task(ctx.conn, ctx.run["id"], it["exploration_node_id"])  # S2-4
     tool, args = _worker_decide(ctx, it)
     eid, out, payload = _explore_step(ctx, it, wr, 1, tool, args)

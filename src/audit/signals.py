@@ -109,9 +109,10 @@ def classify_csrf(args: dict) -> bool:
 def classify_payload(args: dict) -> str | None:
     """도구 호출 인자에서 알려진 공격 페이로드 시그니처를 찾는다. 모르면 None(이 메커니즘을 쓰지 않는다)."""
     for value in _flatten_strings(args):
-        for vclass, pattern in _INJECTION_PATTERNS.items():
-            if pattern.search(value):
-                return vclass
+        for cand in (value, urllib.parse.unquote_plus(value)):  # GET 쿼리는 URL 인코딩돼 들어온다(X1 프로브에서 드러남)
+            for vclass, pattern in _INJECTION_PATTERNS.items():
+                if pattern.search(cand):
+                    return vclass
     if classify_csrf(args):
         return "CSRF"
     return None
@@ -231,7 +232,8 @@ def verify_xss(args: dict, body: bytes) -> SignalResult:
     반사 하나만으로는 부족하다(CLAUDE.md §7B) — 보낸 페이로드 문자열이 응답에 바이트 그대로 있어야 하고
     (인과관계), 그 지점이 인코딩돼 있지 않아야 한다(실행 가능한 문맥으로 추정).
     """
-    probes = sorted({s for s in _flatten_strings(args) if _INJECTION_PATTERNS["XSS"].search(s)}, key=len, reverse=True)
+    probes = sorted({c for s in _flatten_strings(args) for c in (s, urllib.parse.unquote_plus(s))
+                     if _INJECTION_PATTERNS["XSS"].search(c)}, key=len, reverse=True)  # GET 쿼리는 인코딩돼 들어온다
     if not probes:
         return SignalResult(False, "요청 인자에서 XSS 페이로드를 찾지 못함")
     head, text = _split_response(response_text(body))

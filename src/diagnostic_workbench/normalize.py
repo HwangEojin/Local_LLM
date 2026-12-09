@@ -73,7 +73,8 @@ def observations(tool: str, args: dict, data: bytes) -> list[dict]:
     method = str(args.get("method", "GET")).upper()
     params = parse_qsl(url.query, keep_blank_values=True)
     obs: list[dict] = [{
-        "type": "endpoint", "method": method, "path": url.path or "/",
+        "type": "endpoint", "method": method, "path": url.path or "/", "url": str(args.get("url", ""))[:2000],
+        **({"session": args["session"]} if args.get("session") else {}),
         "param_names": sorted({k for k, _ in params}),
         "id_params": sorted({k for k, v in params if _ID_NAME.search(k) or _ID_VALUE.match(v)}),
     }, {"type": "status_class", "code": code, "class": f"{code // 100}xx"}]

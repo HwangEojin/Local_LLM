@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from . import backlog, db, dispatcher, enrich, explore, policy, triggers, worker
+from . import backlog, db, dispatcher, enrich, explore, hypotheses, policy, routing, triggers, worker
 
 _PRIORITY = "CASE ci.automation_level WHEN 'AUTOMATABLE' THEN 10 WHEN 'PARTIALLY_AUTOMATABLE' THEN 20 ELSE 50 END"
 
@@ -36,8 +36,12 @@ def _admit(ctx) -> dict:
         unmet = conn.execute(
             "SELECT count(*) AS n FROM backlog_deps d JOIN backlog_items b ON b.id = d.depends_on_id "
             "WHERE d.item_id=%s AND b.status <> ALL(%s)", (item["id"], list(backlog.DONE))).fetchone()["n"]
+        hyp_unmet = hypotheses.unmet(conn, ctx.run["id"], item["exploration_node_id"]) \
+            if item["kind"] == "exploration" and item["exploration_node_id"] else None
         if unmet:
             new = ("BLOCKED", None, f"선행 작업 {unmet}건 대기")
+        elif hyp_unmet:  # X9: 가설 선행 조건(선행 가설 SUPPORTED·필요한 관찰)이 안 채워짐
+            new = ("BLOCKED", None, hyp_unmet)
         else:
             it = worker.load_item(ctx, item)
             decisions = [(tool, policy.decide(ctx, tool, args, item["asset_id"])) for _, tool, args in worker.calls(it)]
@@ -79,7 +83,8 @@ def plan(ctx) -> dict:
     stats = {"events": len(events), "reclaimed": backlog.reclaim_expired(conn, run_id),
              "created": _propose_checklist_tasks(ctx),
              "enriched": enrich.enqueue(ctx) if ctx.cfg.enrich_enabled else 0,
-             "triggered": triggers.evaluate(ctx), "explorations": 0, "redispatched": dispatcher.redispatch(ctx)}
+             "triggered": triggers.evaluate(ctx), "explorations": 0, "redispatched": dispatcher.redispatch(ctx),
+             "routed": routing.route(ctx)}  # X2: 관찰 → 프로브 작업(LLM 미호출)
     stats.update(_admit(ctx))
     conn.commit()
     # 탐색 제안은 체크리스트 작업이 더 남지 않았을 때 시도한다. 체크리스트가 있는 실행은 기존처럼 새
@@ -93,7 +98,7 @@ def plan(ctx) -> dict:
         if stats["explorations"]:
             stats.update(_admit(ctx))
         conn.commit()
-    if any(stats[k] for k in ("created", "explorations", "reclaimed", "triggered", "redispatched")):
+    if any(stats[k] for k in ("created", "explorations", "reclaimed", "triggered", "redispatched", "routed")):
         db.audit(conn, run_id, "planned", stats)
         conn.commit()
     return stats

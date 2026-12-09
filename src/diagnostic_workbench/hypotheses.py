@@ -12,12 +12,18 @@ _NEXT = {"OPEN": {"TESTING", "INCONCLUSIVE"}, "TESTING": {"SUPPORTED", "REFUTED"
 _NEEDS_EVIDENCE = {"SUPPORTED", "REFUTED"}
 
 
-def add(conn, run_id, *, vuln_class, statement, asset_id, intent_id=None, basis_evidence_ids=()):
-    """OPEN 가설을 만든다. intent_id 를 주면 그 의도를 만든 가설로 'spawns' 간선을 잇는다."""
+def add(conn, run_id, *, vuln_class, statement, asset_id, intent_id=None, basis_evidence_ids=(),
+        depends_on=None, required_facts=()):
+    """OPEN 가설을 만든다. intent_id 를 주면 그 의도를 만든 가설로 'spawns' 간선을 잇는다.
+    depends_on(선행 가설 id)·required_facts(필요한 타입 있는 관찰)가 있으면 planner._admit 이 그것이 채워질 때까지
+    이 가설의 작업을 BLOCKED 로 둔다(X9)."""
     node = conn.execute(
         "INSERT INTO exploration_nodes (run_id, kind, state, origin, payload) VALUES (%s,'hypothesis','OPEN','llm',%s) "
         "RETURNING id", (run_id, db.masked({"vuln_class": vuln_class, "statement": statement[:500],
-                                            "basis_evidence_ids": [str(e) for e in basis_evidence_ids]}))).fetchone()["id"]
+                                            "basis_evidence_ids": [str(e) for e in basis_evidence_ids],
+                                            **({"depends_on_hypothesis": str(depends_on)} if depends_on else {}),
+                                            **({"required_facts": list(required_facts)} if required_facts else {}),
+                                            }))).fetchone()["id"]
     conn.execute("INSERT INTO exploration_anchors (node_id, asset_id) VALUES (%s,%s)", (node, asset_id))
     if intent_id:
         conn.execute("INSERT INTO exploration_edges VALUES (%s,%s,'spawns')", (node, intent_id))
@@ -70,3 +76,33 @@ def settle_after_task(conn, run_id, intent_id):
 def start_for_task(conn, run_id, intent_id):
     for h in for_intent(conn, intent_id):
         transition(conn, run_id, h, "TESTING")
+
+
+def fact_matches(conn, run_id, spec: dict) -> bool:
+    """spec={"type": 관찰 종류, ...키: 값} 와 맞는 관찰이 이 실행의 fact 에 있는지. 관찰은 Python 이 증거 원문에서 뽑은
+    타입 있는 값(X14)이라 LLM 주장이 아니다. type 외의 키는 값이 같아야 한다(예: {"type":"redirect","offsite":true})."""
+    want = {k: v for k, v in spec.items() if k != "type"}
+    for r in conn.execute("SELECT payload->'observations' AS obs FROM exploration_nodes "
+                          "WHERE run_id=%s AND kind='fact' AND payload ? 'observations' ORDER BY created_at DESC LIMIT 500",
+                          (run_id,)):
+        for o in r["obs"]:
+            if o.get("type") == spec.get("type") and all(o.get(k) == v for k, v in want.items()):
+                return True
+    return False
+
+
+def unmet(conn, run_id, intent_id) -> str | None:
+    """이 의도를 만든 가설의 선행 조건이 아직 안 채워졌으면 사유, 채워졌거나 조건이 없으면 None(X9).
+    선행 가설은 SUPPORTED 여야 하고, required_facts 는 전부 관찰로 존재해야 한다 — 판정은 Python 이 한다."""
+    for h in for_intent(conn, intent_id):
+        p = conn.execute("SELECT payload FROM exploration_nodes WHERE id=%s", (h,)).fetchone()["payload"]
+        dep = p.get("depends_on_hypothesis")
+        if dep:
+            row = conn.execute("SELECT state FROM exploration_nodes WHERE id=%s AND run_id=%s AND kind='hypothesis'",
+                               (dep, run_id)).fetchone()
+            if row is None or row["state"] != "SUPPORTED":
+                return f"선행 가설 {str(dep)[:8]} 이(가) 아직 SUPPORTED 가 아님({row['state'] if row else '없음'})"
+        for spec in p.get("required_facts", []):
+            if not fact_matches(conn, run_id, spec):
+                return f"필요한 관찰 {spec} 이(가) 아직 없음"
+    return None

@@ -22,7 +22,7 @@ from audit.policy import mask_secrets, redact
 
 from . import db, evidence, http_tool, hypotheses, notify, policy, prompts, traces, worker
 
-PROMPT_VERSION = "explore-4"
+PROMPT_VERSION = "explore-5"
 _STR = {"type": "string", "minLength": 1, "maxLength": 600}
 _PROBE_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["tool", "target_id", "args", "rationale"],
@@ -66,7 +66,16 @@ PROPOSALS = {
                        # 로 선행 작업이 끝나야 다음이 풀리게 한다.
                        "depends_on": {"type": "integer", "minimum": 0},
                        # S2-2: 이 작업이 겨냥하는 취약점 분류(선택). 있으면 그 분류용 스킬만 worker 프롬프트에 붙는다.
-                       "vuln_class": {"enum": [*signals.SIGNALS, "OTHER"]}},
+                       "vuln_class": {"enum": [*signals.SIGNALS, "OTHER"]},
+                       # X9: 선행 가설(HYPOTHESES 의 id)이 SUPPORTED 가 되고, required_facts 의 관찰이 실제로 존재할
+                       # 때까지 이 제안의 작업은 BLOCKED 로 대기한다(Python 이 판정). 둘 다 선택.
+                       "depends_on_hypothesis": {"type": "string", "maxLength": 64},
+                       "required_facts": {"type": "array", "maxItems": 3, "items": {
+                           "type": "object", "additionalProperties": False, "required": ["type"],
+                           "properties": {"type": {"enum": ["endpoint", "status_class", "redirect", "set_cookie", "tech",
+                                                            "auth_scheme", "reflected_param"]},
+                                          "name": {"type": "string", "maxLength": 100},
+                                          "offsite": {"type": "boolean"}}}}},
     }}, "findings": {"type": "array", "maxItems": 3, "items": _FINDING_ITEM},
     # 도구로 풀 수 없고 사람만 답할 수 있는 막힘(자격 증명, 업무 맥락, 권한 밖 결정)이 있을 때만 쓴다.
     # target_id 는 선택(특정 자산에 관한 질문이면 적는다).
@@ -91,7 +100,9 @@ SYSTEM = (
     "proposal must cite evidence ids from the input (RESULTS, FACTS or LATEST_FACT) in based_on_evidence_ids. Do "
     "not repeat anything under ALREADY_TRIED. For a FAIL or INCONCLUSIVE result, a useful step is usually one "
     "that shows how far the issue extends on the same target (for example listing the target or reading a "
-    "closely related item inside it). A proposal is a hypothesis to check, not a finding. If nothing is worth "
+    "closely related item inside it). A proposal is a hypothesis to check, not a finding. When a step only makes "
+    "sense after an earlier hypothesis (see HYPOTHESES ids) is SUPPORTED, or after a specific observation exists, "
+    "set depends_on_hypothesis and/or required_facts; the host holds that task until it is true. If nothing is worth "
     "checking, return an empty list. "
     "CLAUDE.md §1/§7/§9: if, and only if, the evidence already in RESULTS/FACTS/LATEST_FACT "
     "(not a proposal you are about to make) actually demonstrates a real vulnerability, you may report it "
@@ -400,7 +411,7 @@ def _context(ctx) -> tuple[str, set[str]]:
     questions = conn.execute("SELECT id, state, payload FROM exploration_nodes WHERE run_id=%s AND kind='question' "
                              "ORDER BY created_at DESC LIMIT 5", (run_id,)).fetchall()
     hyps = conn.execute(
-        "SELECT n.state, n.payload->>'vuln_class' AS vuln_class, n.payload->>'statement' AS statement, "
+        "SELECT n.id::text AS id, n.state, n.payload->>'vuln_class' AS vuln_class, n.payload->>'statement' AS statement, "
         "ra.target_id FROM exploration_nodes n JOIN exploration_anchors an ON an.node_id=n.id "
         "JOIN run_assets ra ON ra.run_id=n.run_id AND ra.asset_id=an.asset_id "
         "WHERE n.run_id=%s AND n.kind='hypothesis' ORDER BY n.created_at DESC LIMIT 20", (run_id,)).fetchall()
@@ -563,6 +574,12 @@ def propose(ctx, critic: bool = False) -> int:
             why = "범위에 없는 target_id"
         elif spec is None:
             why = "등록되지 않은 도구"
+        elif (p.get("depends_on_hypothesis") or p.get("required_facts")) and (critic or not ctx.cfg.hypotheses):
+            why = "가설 원장을 쓰지 않는 구성에서는 선행 조건을 걸 수 없음"  # 게이트 없이 실행되는 일을 막는다
+        elif p.get("depends_on_hypothesis") and not conn.execute(
+                "SELECT 1 FROM exploration_nodes WHERE id::text=%s AND run_id=%s AND kind='hypothesis'",
+                (p["depends_on_hypothesis"], run_id)).fetchone():
+            why = "depends_on_hypothesis 가 이 실행의 가설 id 가 아님"  # 게이트가 걸리지 않은 채 실행되는 일을 막는다
         elif not bootstrap and (not cited or not cited <= known):
             why = "근거 증적 id 가 없거나 존재하지 않는 id 를 인용함"
         elif latest_fact_id and p["target_id"] == latest_fact_target and latest_fact_id not in cited:
@@ -609,9 +626,10 @@ def propose(ctx, critic: bool = False) -> int:
                                 **({"origin_review": "coverage"} if critic else {})}))).fetchone()["id"]
         conn.execute("INSERT INTO exploration_edges VALUES (%s,%s,'spawns')", (goal, node))
         conn.execute("INSERT INTO exploration_anchors (node_id, asset_id) VALUES (%s,%s)", (node, asset_id))
-        if p.get("vuln_class") and not critic and ctx.cfg.hypotheses:  # S2-4: 특정 분류를 겨냥한 제안은 가설 원장에 남긴다(읽기 전용 반영)
-            hypotheses.add(conn, run_id, vuln_class=p["vuln_class"], statement=mask_secrets(p["rationale"]),
-                           asset_id=asset_id, intent_id=node, basis_evidence_ids=sorted(cited))
+        if (p.get("vuln_class") or p.get("depends_on_hypothesis") or p.get("required_facts"))                 and not critic and ctx.cfg.hypotheses:  # S2-4: 특정 분류를 겨냥한 제안은 가설 원장에 남긴다(읽기 전용 반영)
+            hypotheses.add(conn, run_id, vuln_class=p.get("vuln_class") or "OTHER", statement=mask_secrets(p["rationale"]),
+                           asset_id=asset_id, intent_id=node, basis_evidence_ids=sorted(cited),
+                           depends_on=p.get("depends_on_hypothesis"), required_facts=p.get("required_facts") or ())
         for eid in sorted(cited):
             conn.execute("INSERT INTO exploration_anchors (node_id, evidence_id) VALUES (%s,%s)", (node, eid))
         conn.execute(  # 사실(fact)에서 파생된 의도는 그 사실과 연결한다
