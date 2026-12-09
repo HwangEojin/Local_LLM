@@ -17,6 +17,8 @@ urllib 의 기본 opener(`urllib.request.urlopen`)는 두 가지를 암묵적으
 """
 from __future__ import annotations
 
+import http.client
+import socket
 import ssl
 import urllib.request
 
@@ -28,8 +30,34 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _pin(conn, ip: str):
+    """연결만 `ip` 로 맺는다 — Host 헤더·TLS SNI/인증서 검증은 원래 호스트 이름 그대로(HTTP(S)Connection 이 self.host 를 쓴다)."""
+    conn._create_connection = lambda addr, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None:         socket.create_connection((ip, addr[1]), timeout, source_address)
+    return conn
+
+
+class _PinnedHTTP(urllib.request.HTTPHandler):
+    def __init__(self, ip):
+        super().__init__()
+        self._ip = ip
+
+    def http_open(self, req):
+        return self.do_open(lambda host, **kw: _pin(http.client.HTTPConnection(host, **kw), self._ip), req)
+
+
+class _PinnedHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, ip, context):
+        super().__init__(context=context)
+        self._ip, self._ctx = ip, context
+
+    def https_open(self, req):
+        return self.do_open(lambda host, **kw: _pin(http.client.HTTPSConnection(host, context=self._ctx, **kw), self._ip),
+                            req)
+
+
 def opener(upstream_proxy: str | None = None,
-           ssl_context: ssl.SSLContext | None = None) -> urllib.request.OpenerDirector:
+           ssl_context: ssl.SSLContext | None = None,
+           pin_ip: str | None = None) -> urllib.request.OpenerDirector:
     """리다이렉트를 따라가지 않고, 환경 변수 프록시를 무시하는 opener.
 
     upstream_proxy 를 주면(예: "http://10.0.0.5:3128") http/https 둘 다 그 프록시로만 보낸다. 주지 않으면
@@ -39,6 +67,9 @@ def opener(upstream_proxy: str | None = None,
     """
     proxies = {"http": upstream_proxy, "https": upstream_proxy} if upstream_proxy else {}
     handlers = [urllib.request.ProxyHandler(proxies), _NoRedirect()]
+    if pin_ip and not upstream_proxy:  # W8: 정책이 검사한 주소로만 연결(프록시를 쓰면 프록시가 해석하므로 해당 없음)
+        return urllib.request.build_opener(*handlers, _PinnedHTTP(pin_ip),
+                                           _PinnedHTTPS(pin_ip, ssl_context or ssl.create_default_context()))
     if ssl_context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
     return urllib.request.build_opener(*handlers)

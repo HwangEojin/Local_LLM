@@ -210,10 +210,10 @@ class SessionStore:
                 self._absorb(s, set_cookies)
 
 
-def _send(req, upstream_proxy, ssl_context, max_bytes):
+def _send(req, upstream_proxy, ssl_context, max_bytes, pin_ip=None):
     """(상태, 사유 문구, 헤더, 본문). 4xx/5xx 와 따라가지 않은 3xx 도 응답 자체가 증거라 예외가 아니다."""
     try:
-        with safe_http.opener(upstream_proxy, ssl_context).open(req, timeout=_TIMEOUT_S) as r:
+        with safe_http.opener(upstream_proxy, ssl_context, pin_ip).open(req, timeout=_TIMEOUT_S) as r:
             return r.status, r.reason or "", r.headers, r.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         return e.code, str(e.reason or ""), e.headers, (e.read(max_bytes + 1) if e.fp else b"")
@@ -223,6 +223,35 @@ def _send(req, upstream_proxy, ssl_context, max_bytes):
         raise ToolError(f"HTTP 요청 실패: {e.reason}") from None
     except OSError as e:
         raise ToolError(f"HTTP 요청 실패: {e}") from None
+
+
+def _pin_target(cfg, url: str) -> str | None:
+    """W8: 제외 목록이 있으면 이름을 한 번 해석해 모든 주소를 검사하고, 그 주소로 직접 연결하게 한다
+    (정책 판정과 실제 연결 사이에 DNS 가 바뀌어 제외 주소로 붙는 것을 막는다). 업스트림 프록시를 쓰면 프록시가
+    해석하므로 해당 없음. 해석 실패·제외 주소면 보내지 않는다(§8-4)."""
+    exclude = getattr(cfg, "exclude", None)
+    if not exclude or cfg.upstream_proxy:
+        return None
+    import ipaddress
+    import socket
+    from .policy import _excluded  # 지연 import: policy 가 http_tool 을 쓰는 경로와 순환 방지
+    u = urllib.parse.urlsplit(url)
+    host = u.hostname or ""
+    try:
+        ipaddress.ip_address(host)
+        return None  # IP 리터럴은 policy.decide 가 문자열로 이미 검사했다
+    except ValueError:
+        pass
+    try:
+        addrs = [a[4][0] for a in socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80),
+                                                     type=socket.SOCK_STREAM)]
+    except OSError as e:
+        raise ToolError(f"'{host}' 주소를 해석하지 못해 제외 대상 여부를 확인할 수 없음: {e}") from None
+    for a in addrs:
+        hit = _excluded(a, exclude)
+        if hit:
+            raise ToolError(f"'{host}' 이(가) 제외 주소 '{hit}' 로 해석됨")
+    return addrs[0]
 
 
 def _parse_raw(raw: str) -> tuple[str, str, list[tuple[str, str]], str]:
@@ -297,7 +326,7 @@ def make_tool(cfg) -> ToolSpec:
         for k, v in headers:
             req.add_header(k, v)
         ctx = ssl._create_unverified_context() if args.get("insecure") else None  # noqa: S323 — 운영자/LLM 이 명시할 때만
-        status, reason, resp_headers, payload = _send(req, cfg.upstream_proxy, ctx, max_bytes)
+        status, reason, resp_headers, payload = _send(req, cfg.upstream_proxy, ctx, max_bytes, _pin_target(cfg, full))
         if args.get("session"):
             store.update(args["session"], resp_headers.get_all("Set-Cookie") or [])
         truncated = len(payload) > max_bytes

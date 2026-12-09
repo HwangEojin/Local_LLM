@@ -104,11 +104,10 @@ SETTINGS = {
                 "timeout_s": _POS_INT,
                 "max_request_bytes": _POS_INT,
                 "max_response_bytes": _POS_INT,
-                "max_calls_per_run": _POS_INT,  # 폐기(S2-0): 읽기만 하고 무시 — 기존 settings.json 호환용
                 "max_retries": {"type": "integer", "minimum": 0, "maximum": 5},
                 # W1: 서버 기본 컨텍스트가 작으면 프롬프트 앞부분이 소리 없이 잘린다 — 명시적으로 정할 수 있게 한다
                 "num_ctx": {"type": "integer", "minimum": 512}, "temperature": {"type": "number", "minimum": 0, "maximum": 2},
-                "keep_alive": {"type": "string", "minLength": 1},
+                "keep_alive": {"type": "string", "minLength": 1}, "slots": {"type": "integer", "minimum": 1, "maximum": 8},
             },
         },
         "external_api": {
@@ -121,7 +120,6 @@ SETTINGS = {
             "properties": {
                 "model": _STR,
                 "timeout_s": _POS_INT,
-                "max_calls_per_run": _POS_INT,
                 "max_retries": {"type": "integer", "minimum": 0, "maximum": 5},
             },
         },
@@ -295,9 +293,6 @@ NOTIFY_CHANNEL = {
     "properties": {
         "name": _ID, "kind": {"enum": ["webhook"]}, "url": {"type": "string", "minLength": 1},
         "enabled": {"type": "boolean"},
-        # D7(2026-11): finding 심각도 폐지로 더는 쓰이지 않음(notify.py 가 무시함). 필드는 남겨서 기존
-        # notify.local.json 에 이 키가 있어도 스키마 검증이 깨지지 않게 한다(doctor 가 남은 값을 경고).
-        "min_severity": {"enum": ["critical", "high", "medium", "low", "info"]},
     },
 }
 
@@ -316,9 +311,8 @@ LLM_PROFILE = {
         "base_url": {"type": "string", "minLength": 1}, "model": {"type": "string", "minLength": 1},
         "timeout_s": {"type": "integer", "minimum": 1}, "max_retries": {"type": "integer", "minimum": 0},
         "num_ctx": {"type": "integer", "minimum": 512}, "temperature": {"type": "number", "minimum": 0, "maximum": 2},
-        "keep_alive": {"type": "string", "minLength": 1},  # W1: Ollama 모델 상주 시간(예: "-1", "30m")
+        "keep_alive": {"type": "string", "minLength": 1}, "slots": {"type": "integer", "minimum": 1, "maximum": 8},  # W1: Ollama 모델 상주 시간(예: "-1", "30m")
         "think": {"type": "boolean"},  # S2-5: Ollama 생각 모드 켜기/끄기(없으면 모델 기본)
-        "max_calls_per_run": {"type": "integer", "minimum": 1},
         "max_request_bytes": {"type": "integer", "minimum": 1}, "max_response_bytes": {"type": "integer", "minimum": 1},
     },
 }

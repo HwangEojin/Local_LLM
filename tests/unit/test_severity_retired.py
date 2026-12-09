@@ -31,7 +31,14 @@ class NotifyChannelSchemaStillAcceptsMinSeverity(unittest.TestCase):
         """기존 notify.local.json 에 min_severity 가 남아 있어도 스키마 검증 실패로 서버가 안 뜨는 일이 없어야 한다."""
         doc = {"channels": [{"name": "legacy", "kind": "webhook", "url": "http://x",
                              "enabled": True, "min_severity": "high"}]}
-        self.assertEqual(schemas.validate(doc, schemas.NOTIFY_CHANNELS), [])
+        import json, tempfile
+        from pathlib import Path
+        from audit import config as audit_config
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "notify.json"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            got = audit_config.load_json(p, schemas.NOTIFY_CHANNELS)  # Z2: 읽을 때 폐기 키를 버린다
+        self.assertNotIn("min_severity", got["channels"][0])
 
 
 class NewFindingsHaveNoSeverityDB(unittest.TestCase):

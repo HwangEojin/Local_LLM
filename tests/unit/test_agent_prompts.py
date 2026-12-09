@@ -47,14 +47,14 @@ class AgentPromptsDB(unittest.TestCase):
         self.assertEqual(prompts.get(self.conn, "no-such-name", "기본값"), "기본값")
 
     def test_set_then_get_then_reset(self):
-        prompts.set(self.conn, "test_prompt_unit", "바뀐 값", operator="tester")
+        prompts.set_prompt(self.conn, "test_prompt_unit", "바뀐 값", operator="tester")
         self.addCleanup(prompts.reset, self.conn, "test_prompt_unit")
         self.assertEqual(prompts.get(self.conn, "test_prompt_unit", "기본값"), "바뀐 값")
         prompts.reset(self.conn, "test_prompt_unit")
         self.assertEqual(prompts.get(self.conn, "test_prompt_unit", "기본값"), "기본값")
 
     def test_explore_propose_uses_db_override_as_system_message(self):
-        prompts.set(self.conn, "explore_system", "커스텀 탐색 지시문", operator="tester")
+        prompts.set_prompt(self.conn, "explore_system", "커스텀 탐색 지시문", operator="tester")
         self.addCleanup(prompts.reset, self.conn, "explore_system")
         run = runs.create_run(self.conn, self.cfg, ["baseline-demo"], "pytest-agent-prompt",
                               checklist_id=None, use_llm=True)

@@ -245,6 +245,32 @@ class TaskStepsTest(unittest.TestCase):
         tried_line = next(line for line in text.splitlines() if line.startswith("ALREADY_TRIED"))
         self.assertIn("step-two-marker", tried_line)
 
+    def test_past_failures_only_from_this_run(self):
+        """W4: 다른 실행의 실패 도구 인자는 PAST_FAILURES 에 들어가지 않는다(회사·대상 격리)."""
+        llm = _SeqLLM([{"tool": "test.boom", "args": {"q": "marker-run-a"}, "rationale": "실패 유도"}])
+        ctx_a, it_a, run_a = self._setup(llm)
+        worker._run_exploration(ctx_a, it_a, None)
+        ctx_b, _, _ = self._setup(_SeqLLM())
+        line = lambda c: next(x for x in explore._context(c)[0].splitlines() if x.startswith("PAST_FAILURES"))
+        self.assertIn("marker-run-a", line(ctx_a))
+        self.assertNotIn("marker-run-a", line(ctx_b))
+
+
+    def test_step_records_model_call_and_args_hash(self):
+        """X21·W9: 단계를 고른 LLM 호출 id 와 인자 해시가 tool_invocations 에 남는다."""
+        llm = _SeqLLM([{"tool": "test.read", "args": {"q": "z"}, "rationale": "두 번째"}])
+        ctx, it, run = self._setup(llm)
+        mc = self.conn.execute(
+            "INSERT INTO model_calls (run_id, model, purpose, token_source, ok) "
+            "VALUES (%s,'fake','worker_step','unavailable',true) RETURNING id",
+            (run["id"],)).fetchone()["id"]
+        llm.last_call_id = mc
+        worker._run_exploration(ctx, it, None)
+        row = self.conn.execute("SELECT model_call_id, args_sha256 FROM tool_invocations "
+                                "WHERE backlog_item_id=%s AND step_no=2", (it["id"],)).fetchone()
+        self.assertEqual(row["model_call_id"], mc)
+        self.assertEqual(len(row["args_sha256"]), 64)
+
 
 if __name__ == "__main__":
     unittest.main()

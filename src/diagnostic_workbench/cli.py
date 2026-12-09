@@ -72,12 +72,13 @@ def cmd_doctor(args):
     # H6: 진단 트래픽은 OS 의 HTTP(S)_PROXY 를 따르지 않는다. 업스트림 프록시는 workbench.json 에 명시할 때만.
     check("진단 프록시 업스트림", lambda: cfg.upstream_proxy or "없음(직접 연결, OS 환경 변수 프록시 무시)")
 
-    def notify_min_severity():
-        stale = [c["name"] for c in notify.load_all_channels(cfg.home / "config" / "notify.json") if c.get("min_severity")]
-        if stale:
-            raise RuntimeError(f"min_severity 는 더 이상 쓰이지 않음(D7, 전부 전송됨): {', '.join(stale)}")
+    def retired_keys():
+        found = [f"{p.name}:{k}" for p in sorted((cfg.home / "config").glob("*.json"))
+                 for k in audit_config.RETIRED_KEYS if f'"{k}"' in p.read_text(encoding="utf-8", errors="replace")]
+        if found:
+            raise RuntimeError("폐기된 설정 키가 남아 있음(무시됨, 지워도 됨): " + ", ".join(found))
         return "없음"
-    check("알림 채널 min_severity(폐지됨)", notify_min_severity, warn=True)
+    check("폐기된 설정 키", retired_keys, warn=True)
 
     def ollama():
         from audit.local_model import OllamaClient
@@ -266,7 +267,6 @@ def _status(conn, run):
         checklist_desc = f"{cv['checklist_id']}@{cv['version']}"
     print(f"실행 {rid}\n  상태={run['status']}" + (f" ({run['stop_reason']})" if run["stop_reason"] else "")
           + f"  체크리스트={checklist_desc}  운영자={run['operator']}  use_llm={run['use_llm']}"
-          + f"  자율모드={run['autonomy']}"
           + (f"  에이전트모델={run['llm_agent_models']}" if run["llm_agent_models"] else ""))
     cov = reporting.coverage(conn, rid)
     print("  판정: " + (", ".join(f"{k}={v}" for k, v in cov["verdicts"].items()) or "없음"))
@@ -302,17 +302,13 @@ def cmd_run(args):
         run = runs.create_run(conn, cfg, args.targets.split(","), args.operator, checklist_id=cid, version=ver,
                               check_ids=args.check_ids.split(",") if args.check_ids else None, use_llm=args.llm,
                               budget=budget, allowed_tools=args.tools.split(",") if args.tools else None,
-                              autonomy=args.autonomy, goal_text=args.goal, llm_provider=args.llm_provider,
+                              goal_text=args.goal, llm_provider=args.llm_provider,
                               llm_profile=args.llm_profile, agent_models=_parse_agent_models(args.agent_model),
                               verifier_model=args.verifier)
-        print(f"실행 생성됨: {run['id']}  자율 모드={run['autonomy']}"
+        print(f"실행 생성됨: {run['id']}"
               + ("" if cid else "  (체크리스트 없음 — 자율 탐색 전용)")
               + (f"  LLM={run['llm_profile_name'] or run['llm_provider']}" if run["llm_provider"] != "ollama"
                  or run["llm_profile_name"] else ""))
-        if run["autonomy"] == "full":
-            print("  참고: 도구 호출 위험도 체계는 삭제됐습니다(CLAUDE.md §8). 인터셉트 규칙에 걸리지 않는 "
-                  "도구는 자율 모드와 무관하게 이미 승인 없이 실행되고, 인터셉트 규칙에 걸리면 자율 모드와 "
-                  "무관하게 항상 사람 승인이 필요합니다. 실행 중 바꿀 수 없습니다(scope 와 같은 방식으로 고정).")
         if run["llm_agent_models"]:
             print("  에이전트별 모델: " + ", ".join(f"{k}={v}" for k, v in run["llm_agent_models"].items()))
         print(f"  교차 검증: {run['verifier_model']}" if run["verifier_model"]
@@ -468,7 +464,7 @@ def cmd_prompt(args):
     if not (args.name and args.text and args.operator):
         print("prompt set 에는 <name> --text .. --operator .. 가 필요합니다", file=sys.stderr)
         return 2
-    prompts.set(conn, args.name, args.text, operator=args.operator)
+    prompts.set_prompt(conn, args.name, args.text, operator=args.operator)
     db.audit(conn, None, "prompt_updated", {"name": args.name, "operator": args.operator})
     conn.commit()
     print(f"{args.name}: 갱신됨")
@@ -788,9 +784,6 @@ def build_parser():
     r.add_argument("--goal", help="자율 탐색 목표 문구(생략하면 기본 문구 사용, --checklist 없을 때만 의미 있음)")
     r.add_argument("--operator")
     r.add_argument("--tools", help="이 실행에서 허용할 도구 이름(쉼표 구분). 생략하면 등록된 도구 전체")
-    r.add_argument("--autonomy", choices=runs.AUTONOMY_LEVELS, default="approval",
-                   help="approval(기본, 항상 승인) | full(모두 자동, 범위 내). "
-                        "진단 시작 전에만 정하며 실행 중 바꿀 수 없음")
     r.add_argument("--llm", action="store_true", help="로컬 LLM 참고 의견과 탐색 제안 사용")
     r.add_argument("--llm-provider", choices=runs.LLM_PROVIDERS, default="ollama",
                    help="ollama(기본, 로컬) | claude_cli(임시 테스트 — 이 PC 에 로그인된 claude CLI 구독 호출, "

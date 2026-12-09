@@ -43,7 +43,7 @@ class MakeLlmProviderSelectionTest(unittest.TestCase):
     def _fake_ctx(self, raw: dict, llm_provider: str):
         settings = types.SimpleNamespace(ollama={"base_url": "http://127.0.0.1:11434", "model": "x",
                                                   "timeout_s": 1, "max_request_bytes": 1, "max_response_bytes": 1,
-                                                  "max_calls_per_run": 1, "max_retries": 0},
+                                                  "max_retries": 0},
                                          external_api_enabled=False, raw=raw)
         cfg = types.SimpleNamespace(settings=settings)
         return types.SimpleNamespace(cfg=cfg, conn=mock.Mock(), run={"id": "test-run", "llm_provider": llm_provider})

@@ -11,6 +11,19 @@ from . import schemas
 from .models import ConfigError
 
 
+# Z2: 폐기된 설정 키(S2-0 LLM 호출 상한, D7 알림 심각도 필터). 스키마에서는 지웠고, 옛 파일에 남아 있어도 읽을 때
+# 조용히 버린다(서버가 안 뜨는 일 방지). 남아 있으면 `doctor` 가 경고한다.
+RETIRED_KEYS = ("max_calls_per_run", "min_severity")
+
+
+def strip_retired(obj):
+    if isinstance(obj, dict):
+        return {k: strip_retired(v) for k, v in obj.items() if k not in RETIRED_KEYS}
+    if isinstance(obj, list):
+        return [strip_retired(v) for v in obj]
+    return obj
+
+
 def load_json(path: Path, schema: dict | None = None):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -18,6 +31,7 @@ def load_json(path: Path, schema: dict | None = None):
         raise ConfigError(f"파일을 찾을 수 없음: {path}") from None
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise ConfigError(f"{path} 의 JSON 형식 오류: {e}") from None
+    data = strip_retired(data)
     if schema is not None:
         try:
             errs = schemas.validate(data, schema)

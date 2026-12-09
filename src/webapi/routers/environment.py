@@ -57,7 +57,6 @@ def get_environment(cfg=Depends(get_cfg), user: str = Depends(current_user)):
         "targets": scope["targets"],
         "checklists": checklists,
         "tools": tools,
-        "autonomy_levels": list(wb_runs.AUTONOMY_LEVELS),
         "llm_providers": list(wb_runs.LLM_PROVIDERS),
         "llm_profiles": llm_profiles,
         "ollama_models": explore.installed_ollama_models(cfg),  # None = Ollama 연결 불가

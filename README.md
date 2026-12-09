@@ -37,7 +37,7 @@ git config core.hooksPath .githooks
 | `config/auth_sessions.json` (선택) | `http.request` 가 쓸 인증 세션(static/form/json). 비밀값은 넣지 않고 그 값이 든 **환경 변수 이름**만 적는다(`auth_sessions.example.json` 참고) |
 | `config/notify.json` (선택) | finding 이 CONFIRMED 될 때 알릴 웹훅 채널 목록(`notify.example.json` 참고) |
 | `config/llm_profiles.json` (선택) | 이름 있는 LLM 프로파일 목록(`llm_profiles.example.json` 참고). settings.json 기본 블록 위에 바꿀 값만 덮어쓴다 |
-| `config/intercept_rules.json` (선택) | 도구 이름·인자 정규식에 매치되면 자율 모드와 무관하게 사람 승인을 강제(ask 전용). 이 PC 전용 `intercept_rules.local.json` 과 합쳐진다 |
+| `config/intercept_rules.json` (선택) | 도구 이름·인자 정규식에 매치되면 사람 승인을 강제(ask 전용). 이 PC 전용 `intercept_rules.local.json` 과 합쳐진다 |
 
 **고객 데이터 보관(UPGRADE_PLAN.md P)**: 증거 파일(`data/evidence/`)과 PostgreSQL 의 진단 기록(도구 인자, LLM 호출 원문,
 발견 사항, 감사 로그)은 **평문**으로 저장되고, 증거·감사·판정 이력 테이블은 DB 트리거로 추가 전용이라 **앱 안에 파기 기능이
@@ -67,7 +67,7 @@ $wb = ".venv\Scripts\python", "-m", "diagnostic_workbench"
 
 ```powershell
 & $wb run create --targets baseline-demo --operator 이름 --llm   # 자율 탐색만(체크리스트 없음, 호출 수 무제한)
-& $wb run create --checklist fsec-2026-1-web-mobile-hts@2026-1 --targets baseline-demo --operator 이름 [--llm] [--autonomy approval|full]
+& $wb run create --checklist fsec-2026-1-web-mobile-hts@2026-1 --targets baseline-demo --operator 이름 [--llm]
 & $wb run plan  <run>      # 실행 예정 작업과 정책 분류 미리 보기
 & $wb run start <run>      # 시작/재개 (Ctrl+C → PAUSED)
 & $wb run status <run>     # 판정 분포, 작업 큐, 차단 사유, 사용량
@@ -80,7 +80,7 @@ $wb = ".venv\Scripts\python", "-m", "diagnostic_workbench"
 ```
 
 - `--checklist` 는 선택이다. 생략하면(`--llm` 필요) 체크리스트 없이 목표(goal)와 대상 자산만으로 최초 탐색이 시작된다.
-- 도구 호출 위험도 체계는 없다(2026-11 삭제) — 범위(scope) 안이면 바로 허용되고, 승인 요구 여부는 `config/intercept_rules.json`에 등록한 규칙(ask)에 매치하는지로만 정해진다. 매치하면 `--autonomy`(기본 `approval`/`full`)와 무관하게 항상 사람 승인이 필요하다 — 운영자가 '이건 항상 사람이 보게 한다'고 등록한 규칙을 자율 모드로 건너뛸 수 없다. `--autonomy`는 실행 생성 시 고정되고 실행 중 바꿀 수 없다.
+- 도구 호출 위험도 체계는 없다(2026-11 삭제) — 범위(scope) 안이면 바로 허용되고, 승인 요구 여부는 `config/intercept_rules.json`에 등록한 규칙(ask)에 매치하는지로만 정해진다. 매치하면 항상 사람 승인이 필요하다 — 운영자가 '이건 항상 사람이 보게 한다'고 등록한 규칙을 건너뛰는 설정은 없다. (예전 `--autonomy` 옵션은 판정에 영향이 없어 제거됐다. `runs.autonomy` 컬럼은 과거 기록 보존용으로 남아 있다.)
 - 자율 탐색의 탐색 횟수·도구 호출 수에는 하드 리밋이 없다 — 벽시계 타임아웃과 "유효한 후속 작업 없음"만으로 끝난다. 체크리스트 작업의 예산(`--max-tasks`)은 그대로 강제된다.
 - 전체 중지: `data/STOP` 파일을 만들면 신규 호출이 거부되고 진행 중인 호출도 짧은 폴링 간격(0.2초) 안에 취소된다.
 

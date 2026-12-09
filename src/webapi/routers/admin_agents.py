@@ -64,7 +64,7 @@ def put_prompt(name: str, body: PromptBody, conn=Depends(get_conn), user: str = 
     if text == default.strip():  # 기본값과 같으면 오버라이드를 남기지 않는다
         wb_prompts.reset(conn, name, operator=f"web:{user}", default=default)
     else:
-        wb_prompts.set(conn, name, text, operator=f"web:{user}")
+        wb_prompts.set_prompt(conn, name, text, operator=f"web:{user}")
     _audit(conn, user, "admin_prompt_changed", {"name": name, "before": before, "after": text})
     return {"name": name, "overridden": text != default.strip()}
 
@@ -116,7 +116,7 @@ def restore_prompt_version(name: str, version_id: int, body: ConfirmBody, conn=D
     if text == default.strip():
         wb_prompts.reset(conn, name, operator=f"web:{user}", default=default)
     else:
-        wb_prompts.set(conn, name, text, operator=f"web:{user}")
+        wb_prompts.set_prompt(conn, name, text, operator=f"web:{user}")
     _audit(conn, user, "admin_prompt_restored", {"name": name, "version_id": version_id, "before": before, "after": text})
     return {"name": name, "overridden": text != default.strip()}
 

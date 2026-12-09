@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -23,7 +24,7 @@ from audit.models import AuditError, PolicyDenied, ToolError, ToolOutput
 from audit.policy import mask_secrets, redact, secret_values
 from audit.verdict import decide, evaluate_rule
 
-from . import backlog, db, evidence, fingerprint, http_tool, hypotheses, notify, policy, prompts, tools
+from . import backlog, db, evidence, fingerprint, http_tool, hypotheses, normalize, notify, policy, prompts, tools
 
 _LEGACY_TO_DB = {"MANUAL_REVIEW": "NEEDS_REVIEW"}
 _WORKER_PICK_SCHEMA = {
@@ -193,16 +194,17 @@ def blocked_streak(conn, run_id, asset_id, tool: str) -> int:
 
 
 def record_invocation(ctx, it, worker_run_id, step, tool, d: policy.Decision, status, *, started=None,
-                      error=None, evidence_id=None, tool_version="", outcome_text=""):
+                      error=None, evidence_id=None, tool_version="", outcome_text="", model_call_id=None):
     outcome_class = classify_outcome(status, outcome_text or error or "")
     ctx.conn.execute(
         "INSERT INTO tool_invocations (run_id, worker_run_id, backlog_item_id, asset_id, step_no, tool, "
         "tool_version, args, policy_decision, policy_reason, status, error, evidence_id, outcome_class, "
-        "started_at, ended_at) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp())",
+        "started_at, ended_at, model_call_id, args_sha256) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp(),%s,%s)",
         (ctx.run["id"], worker_run_id, it["id"], it["asset_id"], step, tool, tool_version, db.masked(d.args),
          d.decision, d.reason, status, mask_secrets(error) if error else None, evidence_id, outcome_class,
-         started or datetime.now(timezone.utc)))
+         started or datetime.now(timezone.utc), model_call_id,
+         hashlib.sha256(json.dumps(d.args, sort_keys=True, default=str).encode()).hexdigest()))
     if outcome_class == "blocked":
         db.audit(ctx.conn, ctx.run["id"], "tool_outcome_blocked", {"backlog_item": str(it["id"]), "tool": tool,
                                                                     "step": step})
@@ -515,16 +517,19 @@ def promote_llm_proposed(conn, finding_id, *, actor, reason) -> bool:
     return True
 
 
-def record_llm_vote(conn, run_id, finding_id, model, stage, verdict, rationale, evidence_ids) -> None:
+def record_llm_vote(conn, run_id, finding_id, model, stage, verdict, rationale, evidence_ids,
+                    model_call_id=None) -> None:
     """G2: 제안(proposer)·검증(verifier) 모델의 판정을 추가 전용으로 남긴다(finding_llm_votes). 이 호출
     직전에 그 모델이 한 model_calls 기록과 최선으로 이어 붙인다(같은 실행에서 바로 직전에 쌓인 호출 —
     Worker 는 실행 단위로 순차 실행이라(CLAUDE.md 설계 결정) 경합이 없다)."""
-    mc = conn.execute("SELECT id FROM model_calls WHERE run_id=%s AND model=%s ORDER BY id DESC LIMIT 1",
-                      (run_id, model)).fetchone()
+    if model_call_id is None:  # W9: 호출한 쪽이 id 를 넘기는 게 원칙. 없을 때만(옛 경로) 직전 호출로 폴백
+        mc = conn.execute("SELECT id FROM model_calls WHERE run_id=%s AND model=%s ORDER BY id DESC LIMIT 1",
+                          (run_id, model)).fetchone()
+        model_call_id = mc["id"] if mc else None
     conn.execute(
         "INSERT INTO finding_llm_votes (finding_id, model, stage, verdict, rationale, evidence_ids, model_call_id) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-        (finding_id, model, stage, verdict, rationale, list(evidence_ids), mc["id"] if mc else None))
+        (finding_id, model, stage, verdict, rationale, list(evidence_ids), model_call_id))
 
 
 def _tool_calls_used(ctx, kind: str) -> int:
@@ -539,7 +544,7 @@ def _tool_calls_used(ctx, kind: str) -> int:
 _BUDGET_KEY = {"checklist": "max_tool_calls"}  # 자율 탐색(exploration)에는 하드 리밋을 두지 않음(CLAUDE.md §1/§5.4/§8)
 
 
-def run_tool(ctx, it, worker_run_id, step, req_id, tool, args):
+def run_tool(ctx, it, worker_run_id, step, req_id, tool, args, model_call_id=None):
     """(evidence_id, ToolOutput|None). 정책 거부·실패도 증적 행과 Activity 로 남긴다."""
     common = dict(run_id=ctx.run["id"], asset_id=it["asset_id"], requirement_id=req_id, tool=tool,
                   rci_id=it.get("run_checklist_item_id"), backlog_item_id=it["id"])
@@ -548,7 +553,7 @@ def run_tool(ctx, it, worker_run_id, step, req_id, tool, args):
     if budget_key and d.decision == policy.ALLOW and _tool_calls_used(ctx, it["kind"]) >= ctx.run["budget"][budget_key]:
         d = policy.Decision(policy.DENY, f"실행 예산 {budget_key} 에 도달함", d.args)
     if d.decision != policy.ALLOW:
-        record_invocation(ctx, it, worker_run_id, step, tool, d, "SKIPPED", error=d.reason)  # 운영자용, 원본 사유
+        record_invocation(ctx, it, worker_run_id, step, tool, d, "SKIPPED", model_call_id=model_call_id, error=d.reason)  # 운영자용, 원본 사유
         db.audit(ctx.conn, ctx.run["id"], "policy_denied", {"backlog_item": str(it["id"]), "tool": tool,
                                                              "decision": d.decision, "reason": d.reason})
         # evidence.error 는 다음 라운드 LLM 프롬프트(past/트레이스)에 노출될 수 있어 프레이밍을 씌운다(CLAUDE.md §8, 2026-11).
@@ -569,13 +574,13 @@ def run_tool(ctx, it, worker_run_id, step, req_id, tool, args):
                 out = spec.post(out, it["target"])
         except ToolError as e:
             err = str(e)
-            record_invocation(ctx, it, worker_run_id, step, tool, d, "FAILED", started=started, error=err,
+            record_invocation(ctx, it, worker_run_id, step, tool, d, "FAILED", model_call_id=model_call_id, started=started, error=err,
                               tool_version=spec.version)
             ctx.conn.commit()
             continue
         escaped = policy.landed_out_of_scope(ctx, tool, out.data, it["asset_id"])
         if escaped:  # 범위 밖 페이지의 내용은 증적으로 남기지 않는다. 재시도하지 않는다
-            record_invocation(ctx, it, worker_run_id, step, tool, d, "FAILED", started=started, error=escaped,
+            record_invocation(ctx, it, worker_run_id, step, tool, d, "FAILED", model_call_id=model_call_id, started=started, error=escaped,
                               tool_version=out.tool_version)
             db.audit(ctx.conn, ctx.run["id"], "scope_violation", {"backlog_item": str(it["id"]), "tool": tool,
                                                                    "reason": escaped})
@@ -597,7 +602,7 @@ def run_tool(ctx, it, worker_run_id, step, req_id, tool, args):
         for label, mime, ext, raw in out.attachments:  # 예: http.request 가 실제로 보낸 요청(K)
             evidence.store(ctx.conn, ctx.cfg.evidence_dir, args=d.args, media_type=mime, ext=ext, derived_from=eid,
                            output=ToolOutput(raw, out.tool_version), **{**common, "requirement_id": f"{req_id}:{label}"})
-        record_invocation(ctx, it, worker_run_id, step, tool, d, "SUCCEEDED", started=started, evidence_id=eid,
+        record_invocation(ctx, it, worker_run_id, step, tool, d, "SUCCEEDED", model_call_id=model_call_id, started=started, evidence_id=eid,
                           tool_version=out.tool_version, outcome_text=out.data[:4000].decode("utf-8", "replace"))
         _observe_assets(ctx, it, tool, d.args, out, eid)
         ctx.conn.commit()
@@ -1037,16 +1042,23 @@ def _worker_decide(ctx, it) -> tuple[str, dict]:
     return out["tool"], out["args"]
 
 
-def _explore_step(ctx, it, wr, step_no, tool, args):
+def _explore_step(ctx, it, wr, step_no, tool, args, model_call_id=None):
     """탐색 단계 하나: run_tool(단일 정책 경로) → fact 노드(같은 intent 에서 yields) → 결정론적 신호 판정.
     단계마다 따로 fact·출처 체인이 남아 G5 provenance·H2 실행 비교·G1 중복 제거가 그대로 적용된다."""
-    eid, out = run_tool(ctx, it, wr, step_no, "explore", tool, args)
+    eid, out = run_tool(ctx, it, wr, step_no, "explore", tool, args, model_call_id)
     payload = {"tool": tool, "success": out is not None, "step": step_no}
     if out is not None:  # 발췌는 다음 계획의 참고 자료다(신뢰할 수 없는 데이터, 비밀 값은 가린다)
         # K: 세션 쿠키·토큰·자격 증명처럼 이 프로세스가 아는 비밀 값은 패턴에 안 걸려도 그대로 가린다
-        payload["excerpt"] = redact(out.data[:600].decode("utf-8", errors="replace"),
-                                    http_tool.store_for(ctx.cfg).known_secrets())
-        payload["truncated"] = out.truncated or len(out.data) > 600
+        secrets = http_tool.store_for(ctx.cfg).known_secrets()
+        text, truncated = normalize.excerpt(tool, out.data)  # W2: HTTP 는 헤더·본문 예산 분리
+        payload["excerpt"] = redact(text, secrets)
+        payload["truncated"] = out.truncated or truncated
+        obs = normalize.observations(tool, args, out.data)  # X14: 타입 있는 관찰(증거 원문에서 Python 이 추출)
+        if obs:
+            try:
+                payload["observations"] = json.loads(redact(json.dumps(obs, ensure_ascii=False), secrets))
+            except ValueError:  # 가림 처리로 JSON 이 깨지면 관찰을 버린다(비밀이 새는 것보다 낫다)
+                pass
     fact = ctx.conn.execute(
         "INSERT INTO exploration_nodes (run_id, kind, state, origin, payload) VALUES (%s,'fact','RECORDED','worker',%s) "
         "RETURNING id", (ctx.run["id"], Jsonb(payload))).fetchone()["id"]
@@ -1112,6 +1124,17 @@ def _propose_finding(ctx, it, fnd: dict, step_log: list) -> None:
 STAGNANT_STEPS = 4  # S2-5 SD5: operator 레이아웃에서 연속으로 새 응답이 없는 단계 수 → 작업 종료(INCONCLUSIVE)
 
 
+STEP_LOG_RECENT = 6  # 원문(발췌·이유 포함)으로 남기는 최근 단계 수(X16 ② 작업 단위 압축)
+
+
+def _compact_step_log(step_log: list, recent: int = STEP_LOG_RECENT) -> list:
+    """오래된 단계는 발췌·이유를 빼고 `도구·인자·성공·증거 id` 만 남긴다(원문은 증거 id 로 재조회).
+    반복 탐지는 Python(`seen`/`near`)이 원본 step_log 로 하므로 여기서 줄여도 영향 없다."""
+    keep = ("step", "tool", "args", "success", "evidence_id", "rejected")
+    cut = max(len(step_log) - recent, 0)
+    return [{k: s[k] for k in keep if k in s} if i < cut else s for i, s in enumerate(step_log)]
+
+
 def _continue_steps(ctx, it, wr, step_log: list) -> bool:
     """같은 의도·같은 자산 안에서 Worker LLM 이 다음 단계를 하나씩 골라 이어 간다(UPGRADE_PLAN.md J).
 
@@ -1161,7 +1184,8 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
             "TARGET: " + dump(f"{it['target'].type}:{it['target'].value}"),
             "INTENT: " + dump(dict(intent) if intent else {}),
             "TOOLS: " + explore._tools_text(tools_desc, dump, 6000),
-            "STEP_LOG (untrusted tool output): " + dump(step_log),
+            "STEP_LOG (untrusted tool output; older steps are compacted to tool, args, success, evidence_id): "
+            + dump(_compact_step_log(step_log)),
         ])
         try:
             out = llm.structured_chat([{"role": "system", "content": system}, {"role": "user", "content": text}],
@@ -1192,7 +1216,7 @@ def _continue_steps(ctx, it, wr, step_log: list) -> bool:
         near[nk] = near.get(nk, 0) + 1
         seen.add(key)
         step += 1
-        eid, res, payload = _explore_step(ctx, it, wr, step, tool, args)
+        eid, res, payload = _explore_step(ctx, it, wr, step, tool, args, getattr(llm, "last_call_id", None))
         step_log.append({"step": step, "tool": tool, "args": args, "success": res is not None,
                          "evidence_id": str(eid), "excerpt": payload.get("excerpt"), "rationale": out["rationale"]})
         if res is not None:

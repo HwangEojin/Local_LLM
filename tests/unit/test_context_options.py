@@ -15,6 +15,7 @@ class _Store:
 
     def record_model_call(self, *a, **kw):
         self.calls.append(kw)
+        return 100 + len(self.calls)
 
 
 class ContextOptionsTest(unittest.TestCase):
@@ -47,6 +48,38 @@ class ContextOptionsTest(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 OllamaClient({**CFG, "model": m})
         OllamaClient({**CFG, "model": "qwen3.6:27b-q8_0"})  # 로컬 태그는 통과
+
+    def test_last_call_id_is_per_thread(self):
+        """W9/X15: 호출 기록 id 를 스레드별로 돌려줘 병렬에서도 다른 호출에 잘못 이어지지 않는다."""
+        import threading
+        store = _Store()
+        c = OllamaClient(CFG, storage=store, run_id=None)
+        c._request = lambda path, body=None: {"message": {"content": "{}"}}
+        self.assertIsNone(c.last_call_id)
+        c.structured_chat([{"role": "user", "content": "x"}], {"type": "object"}, "t")
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(c.last_call_id))
+        t.start(); t.join()
+        self.assertEqual((c.last_call_id, seen), (101, [None]))
+
+    def test_slots_limit_concurrency(self):
+        import threading, time
+        cfg = {**CFG, "model": "slot-test-model", "slots": 1}
+        c = OllamaClient(cfg)
+        active, peak, lock = [0], [0], threading.Lock()
+
+        def req(path, body=None):
+            with lock:
+                active[0] += 1; peak[0] = max(peak[0], active[0])
+            time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            return {"message": {"content": "{}"}}
+        c._request = req
+        ts = [threading.Thread(target=c.structured_chat, args=([{"role": "user", "content": "x"}], {"type": "object"}, "t"))
+              for _ in range(4)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(peak[0], 1)
 
     def test_tools_text_cuts_by_tool_not_mid_json(self):
         import json

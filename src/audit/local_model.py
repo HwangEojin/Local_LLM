@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -27,6 +28,17 @@ SYSTEM_PROMPT = (
 
 class LLMError(AuditError):
     pass
+
+
+_SLOTS: dict = {}
+_SLOTS_LOCK = threading.Lock()
+
+
+def _slot(base: str, model: str, n: int) -> threading.Semaphore:
+    """X15: (서버, 모델)별 동시 호출 수. 클라이언트가 여러 개여도(역할·스레드별) 같은 모델 서버를 넘치게 하지 않는다.
+    ponytail: 작업 id → 슬롯 고정(캐시 보존)은 슬롯이 2개 이상이고 worker 가 병렬일 때 필요 — X3 때 추가."""
+    with _SLOTS_LOCK:
+        return _SLOTS.setdefault((base, model), threading.Semaphore(n))
 
 
 def _ver(s: str) -> tuple:
@@ -53,6 +65,13 @@ class OllamaClient:
         self.model = cfg["model"]
         self.storage = storage
         self.run_id = run_id
+        self._slot = _slot(self.base, self.model, int(cfg.get("slots", 1)))
+        self._tl = threading.local()
+
+    @property
+    def last_call_id(self):
+        """이 스레드에서 마지막으로 기록된 model_calls.id(W9: 호출 기록 ↔ 투표·도구 실행 연결). 없으면 None."""
+        return getattr(self._tl, "call_id", None)
 
     def _request(self, path: str, payload: dict | None = None) -> dict:
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode()
@@ -114,7 +133,8 @@ class OllamaClient:
                     body["keep_alive"] = self.cfg["keep_alive"]
                 if "think" in self.cfg:  # S2-5: 프로파일이 정한 역할별 생각 모드(없으면 모델 기본값 그대로)
                     body["think"] = bool(self.cfg["think"])
-                resp = self._request("/api/chat", body)
+                with self._slot:
+                    resp = self._request("/api/chat", body)
             except LLMError as e:
                 self._record(purpose, {}, t0, False, str(e), request_text)
                 raise
@@ -142,7 +162,7 @@ class OllamaClient:
         # W1: 입력 토큰이 num_ctx 에 거의 찼으면 앞부분(system·GOAL·TOOLS)이 잘렸을 수 있다 — 설정한 경우에만 판단 가능
         if pt is not None and self.cfg.get("num_ctx") and pt >= self.cfg["num_ctx"] - 256:
             extra["context_saturated"] = True
-        self.storage.record_model_call(self.run_id, self.model, purpose, pt, ct, source,
+        self._tl.call_id = self.storage.record_model_call(self.run_id, self.model, purpose, pt, ct, source,
                                        int((time.monotonic() - t0) * 1000), ok, error,
                                        request_text=request_text, response_text=response_text, **extra)
 

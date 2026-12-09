@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight, Plus, RotateCcw, Trash2 } from "lucide-react
 import { StatusBadge } from "@/components/StatusBadge";
 import { Banner, btnDanger, btnGhost, btnPrimary, btnSecondary, Card, ConfirmDialog, Empty, inputCls, SkeletonRows, useToast } from "@/components/ui";
 import { api, ApiError, BulkDeleteResult, RUN_STATUSES, RunList } from "@/lib/api";
-import { AUTONOMY_LABEL, describe, formatTime } from "@/lib/labels";
+import { describe, formatTime } from "@/lib/labels";
 import { usePolling } from "@/lib/usePolling";
 
 const PAGE_SIZES = [20, 50, 100];
@@ -240,9 +240,6 @@ function RunsTable() {
                   <th scope="col" className="px-3 py-1.5 font-medium">
                     방식
                   </th>
-                  <th scope="col" className="px-3 py-1.5 font-medium">
-                    자율성
-                  </th>
                   <th scope="col" className="px-3 py-1.5 text-right font-medium">
                     발견 사항
                   </th>
@@ -276,7 +273,6 @@ function RunsTable() {
                     </td>
                     <td className="px-3 py-1.5">{r.operator}</td>
                     <td className="px-3 py-1.5 text-muted">{r.has_checklist ? "체크리스트" : "자율 탐색"}</td>
-                    <td className="px-3 py-1.5 text-muted">{AUTONOMY_LABEL[r.autonomy] ?? r.autonomy}</td>
                     <td className="px-3 py-1.5 text-right">{r.findings_count}</td>
                     <td className="px-3 py-1.5 text-muted">{formatTime(r.created_at)}</td>
                     {showDeleted && <td className="px-3 py-1.5 text-muted">{r.delete_reason}</td>}

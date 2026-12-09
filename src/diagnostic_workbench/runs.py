@@ -160,7 +160,6 @@ def reapply_overlays(conn, checklists: Checklists, checklist_id: str, version: s
 # 항상 승인 | 전부 자동(범위 내). 2026-10-19 결정으로 기존 3단계(partial)를 없애고 이분법으로 단순화했다
 # (CLAUDE.md 가 3단계를 요구한 적은 없어 규칙 예외는 아님). 기존 'partial' 실행은 더 안전한 쪽인
 # 'approval'로 백필됨(migrations/0007).
-AUTONOMY_LEVELS = ("approval", "full")
 
 # ollama: 기본값(로컬). claude_cli: 임시 테스트용 — 이 PC 에 로그인된 claude CLI(Claude Code 구독,
 # API 과금 아님) 호출. scope/autonomy 와 같은 방식으로 생성 시점에 고정하고 실행 중 바꾸지 않는다.
@@ -268,7 +267,7 @@ def _check_agent_profiles(conn, agent_profile_names: dict[str, str]) -> dict[str
 
 def create_run(conn, cfg, target_ids: list[str], operator: str, *, checklist_id: str | None = None,
                version: str | None = None, check_ids: list[str] | None = None, use_llm: bool = False,
-               budget: dict | None = None, allowed_tools: list[str] | None = None, autonomy: str = "approval",
+               budget: dict | None = None, allowed_tools: list[str] | None = None,
                goal_text: str | None = None, llm_provider: str = "ollama", llm_profile: str | None = None,
                agent_models: dict[str, str] | None = None, agent_profile_names: dict[str, str] | None = None,
                verifier_model: str | None = None) -> dict:
@@ -283,8 +282,6 @@ def create_run(conn, cfg, target_ids: list[str], operator: str, *, checklist_id:
     거부한다 — 같은 모델 두 번은 교차 검증이 아니다. H3 부터는 spec 문자열이 아니라 실제로 쓰일 (종류, 모델)로
     해석해 비교한다(_resolved_model). 해석할 수 없으면 거부한다.
     """
-    if autonomy not in AUTONOMY_LEVELS:
-        raise ConfigError(f"autonomy 는 {AUTONOMY_LEVELS} 중 하나여야 함: {autonomy}")
     if llm_profile:
         profiles = audit_config.load_llm_profiles(cfg.home)
         profile = profiles.get(llm_profile)
@@ -349,11 +346,11 @@ def create_run(conn, cfg, target_ids: list[str], operator: str, *, checklist_id:
     run_code = next_run_code(conn, target_abbr(first, code))
     run = conn.execute(
         "INSERT INTO runs (engagement_id, operator, checklist_version_id, scope, budget, use_llm, allowed_tools, "
-        "autonomy, llm_provider, run_code, llm_profile_name, llm_agent_models, agent_profile_names, "
+        "llm_provider, run_code, llm_profile_name, llm_agent_models, agent_profile_names, "
         "verifier_model) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
         (scope["engagement_id"], operator, cv["id"] if cv else None, Jsonb(scope),
-         Jsonb({**cfg.budget, **(budget or {})}), use_llm, allowed_tools, autonomy, llm_provider, run_code,
+         Jsonb({**cfg.budget, **(budget or {})}), use_llm, allowed_tools, llm_provider, run_code,
          llm_profile, Jsonb(agent_models), Jsonb(agent_profile_names), verifier_model)).fetchone()
     default_goal = f"체크리스트 {checklist_id}@{version} 진단" if checklist_id else f"자율 진단: {', '.join(target_ids)}"
     # 운영자가 목표를 직접 썼고 LLM 을 쓰는 실행이면 대상별 하위 목표로 나눠볼 수 있다(2단계, §13의 default_goal
@@ -388,7 +385,7 @@ def create_run(conn, cfg, target_ids: list[str], operator: str, *, checklist_id:
         "plan": {"plan_id": str(run["id"]), "checklist_id": checklist_id, "checklist_version": version,
                  "targets": [tid for tid, _ in targets], "use_llm": use_llm},
         "scope": scope, "tasks": tasks, "use_llm": use_llm, "operator": operator, "budget": run["budget"],
-        "allowed_tools": allowed_tools, "autonomy": autonomy, "llm_provider": llm_provider,
+        "allowed_tools": allowed_tools, "llm_provider": llm_provider,
         "llm_profile": llm_profile, "agent_models": agent_models, "agent_profile_names": agent_profile_names})
     db.notify_change(conn, run["id"], "run_created")
     conn.commit()

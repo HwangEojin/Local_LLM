@@ -113,7 +113,7 @@ def list_runs(conn=Depends(get_conn), user: str = Depends(current_user), q: str 
     order_sql = "ASC" if order.lower() == "asc" else "DESC"
     total = conn.execute(f"SELECT count(*) AS n FROM runs r {where_sql}", params).fetchone()["n"]
     rows = conn.execute(
-        f"SELECT r.id, r.run_code, r.deleted_at, r.delete_reason, r.status, r.operator, r.autonomy, r.use_llm, r.llm_provider, r.created_at, r.stop_reason, "
+        f"SELECT r.id, r.run_code, r.deleted_at, r.delete_reason, r.status, r.operator, r.use_llm, r.llm_provider, r.created_at, r.stop_reason, "
         f"r.checklist_version_id IS NOT NULL AS has_checklist, "
         f"(SELECT count(*) FROM findings f WHERE f.run_id = r.id) AS findings_count "
         f"FROM runs r {where_sql} ORDER BY {sort_col} {order_sql}, r.id LIMIT %(limit)s OFFSET %(offset)s",
@@ -129,7 +129,6 @@ class CreateRunBody(BaseModel):
     operator: str
     checklist: str | None = None  # "checklist_id@version" 형식, 생략하면 체크리스트 없이 자율 탐색만
     use_llm: bool = False
-    autonomy: str = "approval"
     tools: list[str] | None = None
     check_ids: list[str] | None = None
     max_tasks: int | None = None
@@ -152,7 +151,7 @@ def create_run(body: CreateRunBody, cfg=Depends(get_cfg), conn=Depends(get_conn)
         budget = wb_config.validate_budget(budget_in) if budget_in else None
         run = wb_runs.create_run(conn, cfg, body.targets, body.operator, checklist_id=cid, version=ver,
                                  check_ids=body.check_ids, use_llm=body.use_llm, budget=budget,
-                                 allowed_tools=body.tools, autonomy=body.autonomy, goal_text=body.goal,
+                                 allowed_tools=body.tools, goal_text=body.goal,
                                  llm_provider=body.llm_provider, llm_profile=body.llm_profile,
                                  agent_models=body.agent_models, agent_profile_names=body.agent_profile_names,
                                  verifier_model=body.verifier_model)

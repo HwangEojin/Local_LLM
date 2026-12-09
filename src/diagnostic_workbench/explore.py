@@ -171,7 +171,8 @@ def verify_llm_finding(ctx, *, vuln_class: str, title: str, target_id: str, loca
     verdict, rationale = out["verdict"], out["rationale"]
     if verdict == "CONFIRMS" and not cited:
         verdict, rationale = "INSUFFICIENT", f"유효한 증거 인용 없음(동의했으나 제공한 증거를 인용하지 않음): {rationale}"
-    return {"verdict": verdict, "rationale": rationale, "evidence_ids": cited, "model": llm.model}
+    return {"verdict": verdict, "rationale": rationale, "evidence_ids": cited, "model": llm.model,
+            "model_call_id": getattr(llm, "last_call_id", None)}
 
 
 class _ModelLog:
@@ -187,12 +188,14 @@ class _ModelLog:
         # 레퍼런스 프로젝트 llmrec 참고(원문 호출 기록, 2026-11) — 비밀값은 저장 전에 가린다(CLAUDE.md §8).
         req = mask_secrets(request_text)[:8000] if request_text else None
         resp = mask_secrets(response_text)[:8000] if response_text else None
-        self.conn.execute(
+        call_id = self.conn.execute(
             "INSERT INTO model_calls (run_id, model, purpose, prompt_tokens, completion_tokens, token_source, "
             "duration_ms, ok, error, request_text, response_text, context_saturated) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (run_id, model, purpose, pt, ct, source, duration_ms, bool(ok), error, req, resp, bool(context_saturated)))
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (run_id, model, purpose, pt, ct, source, duration_ms, bool(ok), error, req, resp, bool(context_saturated))
+        ).fetchone()["id"]
         self.conn.commit()
+        return call_id
 
 
 AGENT_ROLES = ("planner", "worker", "analyst", "goals", "reporter")
@@ -305,6 +308,25 @@ def make_llm_for_spec(ctx, spec: str | None):
     return llm
 
 
+TRIED_MAX = 40  # ALREADY_TRIED 에 원문으로 남기는 최근 (대상, 도구, 인자) 묶음 수(W5)
+
+
+def fold_tried(rows) -> list[dict]:
+    """ALREADY_TRIED 를 대상별 `(tool, near_key)` 로 접어 `count` 와 마지막 인자만 남긴다. rows 는 최신순.
+    가장 최근에 건드린 묶음 TRIED_MAX 개만 — 오래된 것은 빼도 Python 이 중복 작업·반복 호출을 따로 막는다."""
+    from .worker import _near_key  # 지연 import: worker 가 explore 를 import 해서 순환 참조가 됨
+    groups: dict = {}
+    for r in rows:
+        pl = r["payload"] or {}
+        tool, args = pl.get("tool"), pl.get("args") or {}
+        key = (pl.get("target_id"), tool, _near_key(tool, args) if tool else json.dumps(pl, sort_keys=True, default=str))
+        if key in groups:
+            groups[key]["count"] += 1
+        else:
+            groups[key] = {**pl, "count": 1}
+    return list(groups.values())[:TRIED_MAX]
+
+
 def _tools_text(tools: dict, dump, limit: int = 6000) -> str:
     """TOOLS 블록을 글자수 예산 안에서 도구 단위로 자른다(문자열 중간 절단 대신). mcp:* 도구는
     로컬에 등록된 외부 MCP 서버 수에 따라 args_schema 가 매우 커질 수 있어(§8 하드리밋) 내장 도구
@@ -337,15 +359,16 @@ def _context(ctx) -> tuple[str, set[str]]:
         "SELECT n.payload, an.evidence_id::text AS evidence_id FROM exploration_nodes n "
         "JOIN exploration_anchors an ON an.node_id = n.id AND an.evidence_id IS NOT NULL "
         "WHERE n.run_id=%s AND n.kind='fact' ORDER BY n.created_at DESC LIMIT 5", (run_id,)).fetchall()
-    tried = conn.execute(
-        "SELECT payload FROM backlog_items WHERE run_id=%s AND kind='exploration' "
+    tried_rows = conn.execute(
+        "SELECT payload, created_at FROM backlog_items WHERE run_id=%s AND kind='exploration' "
         "UNION ALL "  # 거부된 제안도 보여준다 — 그래야 같은 걸 다음 라운드에 또 제안하지 않는다(CLAUDE.md §6)
-        "SELECT payload FROM exploration_nodes WHERE run_id=%s AND kind='intent' AND state='REJECTED' "
+        "SELECT payload, created_at FROM exploration_nodes WHERE run_id=%s AND kind='intent' AND state='REJECTED' "
         "UNION ALL "  # J: 작업 안에서 Worker 가 이어서 실행한 단계(2단계 이후)도 — 백로그 payload 에는 안 남는다
-        "SELECT jsonb_build_object('tool', ti.tool, 'args', ti.args) FROM tool_invocations ti "
+        "SELECT jsonb_build_object('tool', ti.tool, 'args', ti.args), ti.started_at FROM tool_invocations ti "
         "JOIN backlog_items b ON b.id = ti.backlog_item_id WHERE ti.run_id=%s AND b.kind='exploration' "
-        "AND ti.step_no > 1",
+        "AND ti.step_no > 1 ORDER BY 2 DESC LIMIT 500",
         (run_id, run_id, run_id)).fetchall()
+    tried = fold_tried(tried_rows)
     present_types = {t.type for t in ctx.targets.values()}  # 이 실행의 대상 유형(path/host/url)
     from . import runs as wb_runs  # 지연 import: runs.py 가 explore 를 임포트해서 순환 참조가 됨
     candidates = prompts.visible_tools(ctx.registry, "planner", wb_runs.tool_overrides(ctx.cfg),
@@ -357,7 +380,7 @@ def _context(ctx) -> tuple[str, set[str]]:
     tools = {name: {"args_schema": spec.args_schema, "scope_checked_args": spec.scope_args}
              for name, spec in candidates.items()
              if prompts.scope_kinds_fit(spec.scope_args.values(), present_types)}
-    past = traces.search_all_worker_traces(conn, status="FAILED", exclude_run=run_id, limit=5)
+    past = traces.search_all_worker_traces(conn, status="FAILED", run=run_id, limit=5)  # W4: 다른 실행(다른 회사·대상) 기록은 넣지 않는다
     known = {i for r in results for i in r["evidence_ids"]} | {f["evidence_id"] for f in facts}
     fact_entries = [{"evidence_ids": [f["evidence_id"]], **f["payload"]} for f in facts]  # 출력 스키마와 키 이름을 맞춘다
     latest_fact = fact_entries[0] if fact_entries else None
@@ -398,13 +421,13 @@ def _context(ctx) -> tuple[str, set[str]]:
         "LATEST_FACT: " + (dump(fact_entries[0]) if fact_entries else "(none yet)"),
         "FACTS (most recent first, includes LATEST_FACT): " + dump(fact_entries),
         "RESULTS (체크리스트 원래 근거 — FACTS/LATEST_FACT 가 없을 때만 기본으로 인용): " + dump(results),
-        "ALREADY_TRIED: " + dump([t["payload"] for t in tried]),
+        "ALREADY_TRIED: " + dump(tried),
         # S2-4: 지금까지 세운 가설과 상태(읽기 전용 — 같은 가설을 또 세우지 말고, INCONCLUSIVE 는 다른 방법을 고려)
         *(["HYPOTHESES (state: OPEN/TESTING/SUPPORTED/REFUTED/INCONCLUSIVE; reference only): "
            + dump([dict(h) for h in hyps])] if ctx.cfg.hypotheses else []),
         # outcome_class='blocked' 는 대상이 거부한 흔적(WAF/레이트리밋/캡차 등)이 보였던 호출이다(CLAUDE.md §6,
         # 2026-11 — 같은 도구·인자를 그대로 반복해도 또 막힐 뿐이라는 신호).
-        "PAST_FAILURES (other runs, reference only; outcome='blocked' means the target likely rejected it — "
+        "PAST_FAILURES (this run, reference only; outcome='blocked' means the target likely rejected it — "
         "don't just repeat the same tool/args): " + dump(
             [{"tool": p["tool"], "args": p["args"], "error": p["error"], "outcome": p["outcome_class"]} for p in past]),
     ])
@@ -684,7 +707,8 @@ def _report_llm_finding(ctx, fnd: dict, assets: dict, known: set[str], role: str
     if not fid:
         return
     worker.record_llm_vote(conn, run_id, fid, proposer_model, "proposer", "CONFIRMS",
-                           fnd["rationale"], sorted(cited))
+                           fnd["rationale"], sorted(cited),
+                           model_call_id=getattr(llm_for(ctx, role), "last_call_id", None))
     db.audit(conn, run_id, "llm_finding_proposed",
              {"finding_id": str(fid), "title": fnd["title"], "model": proposer_model, "created": created,
               "cross_check": bool(verifier_spec)})
@@ -706,7 +730,7 @@ def _cross_check_llm_finding(ctx, fnd: dict, fid, evidence_ids: list[str], propo
     result = verify_llm_finding(ctx, vuln_class=fnd["vuln_class"], title=fnd["title"], target_id=fnd["target_id"],
                                 locator=locator, evidence_rows=ev_rows)
     worker.record_llm_vote(conn, run_id, fid, result["model"], "verifier", result["verdict"],
-                           result["rationale"], result["evidence_ids"])
+                           result["rationale"], result["evidence_ids"], model_call_id=result.get("model_call_id"))
     db.audit(conn, run_id, "llm_finding_cross_checked",
              {"finding_id": str(fid), "proposer": proposer_model, "verifier": result["model"],
               "verdict": result["verdict"]})

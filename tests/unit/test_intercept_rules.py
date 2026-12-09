@@ -45,9 +45,9 @@ class InterceptDecideDB(unittest.TestCase):
         if hasattr(cls, "conn"):
             cls.conn.close()
 
-    def _ctx(self, autonomy="full"):
+    def _ctx(self):
         run = runs.create_run(self.conn, self.cfg, ["baseline-demo"], "pytest-intercept",
-                              checklist_id=None, use_llm=True, autonomy=autonomy)
+                              checklist_id=None, use_llm=True)
         self.addCleanup(self.conn.commit)
         ctx = runs.build_context(self.cfg, self.conn, run)
         ctx.registry["test.read"] = ToolSpec(name="test.read", read_only=True, args_schema={}, scope_args={},
@@ -55,7 +55,7 @@ class InterceptDecideDB(unittest.TestCase):
         return ctx
 
     def test_matching_rule_forces_approval_even_for_read_tool_in_full_autonomy(self):
-        ctx = self._ctx(autonomy="full")
+        ctx = self._ctx()
         ctx.cfg.intercept_rules = [{"name": "test-rule", "tool_re": re.compile("test.read"), "arg_re": None}]
         asset_id = next(iter(ctx.targets))
         d = policy.decide(ctx, "test.read", {}, asset_id)
@@ -63,14 +63,14 @@ class InterceptDecideDB(unittest.TestCase):
         self.assertIn("test-rule", d.reason)
 
     def test_no_rules_leaves_read_tool_allowed(self):
-        ctx = self._ctx(autonomy="full")
+        ctx = self._ctx()
         ctx.cfg.intercept_rules = []
         asset_id = next(iter(ctx.targets))
         d = policy.decide(ctx, "test.read", {}, asset_id)
         self.assertEqual(d.decision, policy.ALLOW)
 
     def test_arg_pattern_must_also_match(self):
-        ctx = self._ctx(autonomy="full")
+        ctx = self._ctx()
         ctx.cfg.intercept_rules = [{"name": "secret-rule", "tool_re": re.compile("test.read"),
                                     "arg_re": re.compile("secret")}]
         asset_id = next(iter(ctx.targets))

@@ -30,11 +30,6 @@ export function describe(value: string): Entry {
   return MAP[value] ?? { label: value, tone: "neutral" };
 }
 
-export const AUTONOMY_LABEL: Record<string, string> = {
-  approval: "항상 승인",
-  full: "범위 내 자동",
-};
-
 // L: findings.verification 실제 값으로 키를 맞춘다(예전엔 키가 RULE/HUMAN 이라 RULE_CONFIRMED 가 원문 그대로 보였다).
 // 자동 신호는 사람이 검토하기 전이라 '확정'이라고 쓰지 않는다.
 export const VERIFICATION_LABEL: Record<string, string> = {

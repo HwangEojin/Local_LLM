@@ -7,7 +7,7 @@ import { Play, Settings } from "lucide-react";
 
 import { Banner, btnPrimary, btnSecondary, Card, inputCls, SkeletonRows } from "@/components/ui";
 import { api, testLlm, AgentProfile, ApiError, Environment, RunDetail, WorkbenchSettings } from "@/lib/api";
-import { AGENT_ROLE_LABEL, AUTONOMY_LABEL, DOCTOR_LABEL } from "@/lib/labels";
+import { AGENT_ROLE_LABEL, DOCTOR_LABEL } from "@/lib/labels";
 
 const DOCTOR_TONE: Record<string, string> = {
   OK: "text-ok",
@@ -67,7 +67,6 @@ function NewRunForm() {
   const [operator, setOperator] = useState("");
   const [checklist, setChecklist] = useState<string>("");
   const [useLlm, setUseLlm] = useState(true);
-  const [autonomy, setAutonomy] = useState("approval");
   const [llmProvider, setLlmProvider] = useState("ollama");
   // 연결 테스트 결과. 키는 역할 이름 또는 "default"(실행 기본 모델)
   const [tests, setTests] = useState<Record<string, { busy: boolean; ok?: boolean; text?: string }>>({});
@@ -96,7 +95,6 @@ function NewRunForm() {
         const r = d.run;
         setTargets(d.targets);
         setUseLlm(!!r.use_llm);
-        setAutonomy(r.autonomy as string);
         setLlmProvider(r.llm_provider as string);
         setAgentModels((r.llm_agent_models ?? {}) as Record<string, string>);
         setAgentProfiles((r.agent_profile_names ?? {}) as Record<string, string>);
@@ -147,7 +145,6 @@ function NewRunForm() {
         operator: operator || "operator",
         checklist: checklist || null,
         use_llm: useLlm,
-        autonomy,
         llm_provider: llmProvider,
         agent_models: useLlm && Object.keys(agentModels).length ? agentModels : null,
         agent_profile_names: useLlm && Object.keys(agentProfiles).length ? agentProfiles : null,
@@ -380,34 +377,10 @@ function NewRunForm() {
                   <p className="mt-1 text-xs text-faint">
                     {verifierModel
                       ? "LLM 이 낸 발견 사항을 이 모델이 독립적으로 다시 보고 동의할 때만 확정합니다. 의견이 갈리면 사람 검토로 넘깁니다."
-                      : "교차 검증 없음 — LLM 이 혼자 낸 finding 도 바로 확정됩니다."}
+                      : "교차 검증 없음 — LLM 이 낸 발견은 검토 대기로 남아 사람이 판정합니다."}
                   </p>
                 </fieldset>
               )}
-
-              <fieldset>
-                <legend className={labelCls}>자율성</legend>
-                <div className="space-y-1.5 text-sm">
-                  {env.autonomy_levels.map((a) => (
-                    <label key={a} className="flex items-start gap-2">
-                      <input
-                        type="radio"
-                        name="autonomy"
-                        className="mt-1 accent-[var(--accent)]"
-                        value={a}
-                        checked={autonomy === a}
-                        onChange={() => setAutonomy(a)}
-                      />
-                      <span>
-                        {AUTONOMY_LABEL[a] ?? a}
-                        <span className="block text-xs text-faint">
-                          {a === "approval" ? "위험 작업은 사람이 승인해야 실행됩니다." : "허용 범위 안의 작업은 승인 없이 자동 실행됩니다."}
-                        </span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
 
               <details className="rounded-md border border-line">
                 <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-muted">

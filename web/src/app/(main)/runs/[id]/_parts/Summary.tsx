@@ -6,7 +6,7 @@ import { Copy, CopyPlus } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { btnSecondary, Card, useToast } from "@/components/ui";
 import { BacklogItem, Finding, RunDetail } from "@/lib/api";
-import { AUTONOMY_LABEL, describe, AGENT_ROLE_LABEL } from "@/lib/labels";
+import { describe, AGENT_ROLE_LABEL } from "@/lib/labels";
 import { FindingFilter, NO_FILTER, REVIEW_PENDING, TabKey, needsApproval } from "../_shared";
 import { RunControls } from "./RunControls";
 
@@ -69,7 +69,7 @@ export function Summary({
             )}
           </div>
           <p className="mt-1 text-sm text-muted">
-            운영자 {run.operator as string} · 자율성 {AUTONOMY_LABEL[run.autonomy as string] ?? (run.autonomy as string)} · LLM{" "}
+            운영자 {run.operator as string} · LLM{" "}
             {run.use_llm ? (run.llm_provider as string) : "사용 안 함"}
             {Object.keys((run.llm_agent_models ?? {}) as Record<string, string>).length > 0 && (
               <> · 에이전트별 모델{" "}
